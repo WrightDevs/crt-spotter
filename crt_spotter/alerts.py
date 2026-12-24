@@ -18,42 +18,25 @@ def _fmt(symbol: str, value: float) -> str:
 
 def format_setup_alert(s: Setup, current_price: float | None = None) -> str:
     price = current_price if current_price is not None else s.c2_close
-    side = "above EQ (premium)" if price > s.eq else \
-        "below EQ (discount)" if price < s.eq else "at EQ"
-    lines = [
-        f"CRT SETUP — {s.symbol} {s.timeframe.capitalize()} {s.direction}",
-        f"CRH {_fmt(s.symbol, s.crh)}  CRL {_fmt(s.symbol, s.crl)}  "
-        f"EQ {_fmt(s.symbol, s.eq)}",
-        f"Sweep extreme {_fmt(s.symbol, s.sweep_extreme)} "
-        f"({s.sweep_depth_pct:.1f}% of range)",
-        f"C2 close {_fmt(s.symbol, s.c2_close)}",
-        f"C3 now: {_fmt(s.symbol, price)} — {side}",
-    ]
-    if s.tags:
-        lines.append(
-            "Tags: prior level " + s.tags.get("prior_level", "?") +
-            "; HTF FVG " + s.tags.get("htf_fvg", "?") +
-            "; " + s.tags.get("weekly_agreement", "?") +
-            "; sweep session " + s.tags.get("sweep_session", "?"))
-    if s.c3_open:
-        lines.append(f"C3 open: {fmt_both(s.c3_open)}")
-    if s.c3_close_time:
-        lines.append(f"C3 close: {fmt_both(s.c3_close_time)}")
-    lines.append(f"Data: {s.data_status} ({s.source}"
-                 + (f", {s.source_symbol}" if s.source_symbol
-                    and s.source_symbol != s.symbol else "") + ")")
-    lines.append("Spotter only — your analysis, your entry.")
-    return "\n".join(lines)
+    side = "above EQ" if price > s.eq else \
+        "below EQ" if price < s.eq else "at EQ"
+    arrow = "📈" if s.direction == "bullish" else "📉"
+    return "\n".join([
+        f"{arrow} CRT SETUP — {s.symbol} {s.timeframe.capitalize()} {s.direction.upper()}",
+        f"C1: CRH {_fmt(s.symbol, s.crh)} | CRL {_fmt(s.symbol, s.crl)} | EQ {_fmt(s.symbol, s.eq)}",
+        f"Sweep: {_fmt(s.symbol, s.sweep_extreme)} | C2 close: {_fmt(s.symbol, s.c2_close)}",
+        f"C3 now: {_fmt(s.symbol, price)} ({side})",
+    ])
 
 
 def format_heads_up(h: HeadsUp) -> str:
+    arrow = "📈" if h.direction == "bullish" else "📉"
     return "\n".join([
-        f"CRT HEADS-UP (developing, not confirmed) — {h.symbol} "
-        f"{h.timeframe.capitalize()} {h.direction}",
-        f"CRH {_fmt(h.symbol, h.crh)}  CRL {_fmt(h.symbol, h.crl)}  "
-        f"EQ {_fmt(h.symbol, h.eq)}",
-        f"Swept to {_fmt(h.symbol, h.sweep_extreme)}; C2 still open.",
-        "Spotter only — your analysis, your entry.",
+        f"{arrow} CRT HEADS-UP — {h.symbol} {h.timeframe.capitalize()} "
+        f"{h.direction.upper()} (developing)",
+        f"C1: CRH {_fmt(h.symbol, h.crh)} | CRL {_fmt(h.symbol, h.crl)} "
+        f"| EQ {_fmt(h.symbol, h.eq)}",
+        f"Swept: {_fmt(h.symbol, h.sweep_extreme)} — C2 still open",
     ])
 
 
