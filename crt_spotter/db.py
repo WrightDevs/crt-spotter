@@ -22,16 +22,17 @@ CREATE TABLE IF NOT EXISTS setups (
     tags TEXT, source TEXT, source_symbol TEXT,
     taken TEXT DEFAULT '',
     reason TEXT DEFAULT '',
+    status TEXT DEFAULT 'live',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS alerts_outbox (
     dedup_key TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     message TEXT NOT NULL,
-    chart_blob BLOB,          -- PNG chart bytes, or NULL if rendering failed
+    chart_blob BLOB,
     photo_sent INTEGER NOT NULL DEFAULT 0,
     text_sent INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'pending',  -- pending | sent
+    status TEXT NOT NULL DEFAULT 'pending',
     dry_run_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     sent_at TEXT
@@ -62,22 +63,53 @@ class Database:
     # -- setups ---------------------------------------------------------
     def save_setup(self, s: Setup) -> bool:
         """Insert setup; returns False if it already existed."""
+        self._ensure_setups_columns()
         cur = self.conn.execute(
             """INSERT OR IGNORE INTO setups
                (setup_key, symbol, timeframe, direction, c1_open, c2_open,
                 c2_close_time, crh, crl, eq, sweep_extreme, sweep_depth_pct,
                 c2_close, sweep_time, inside_candles, tags, source,
-                source_symbol, taken, reason, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '', '', ?)""",
+                source_symbol, taken, reason, status, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '', '', ?, ?)""",
             (s.setup_key, s.symbol, s.timeframe, s.direction,
              s.c1_open.isoformat(), s.c2_open.isoformat(),
              s.c2_close_time.isoformat(), s.crh, s.crl, s.eq,
              s.sweep_extreme, s.sweep_depth_pct, s.c2_close,
              s.sweep_time.isoformat() if s.sweep_time else None,
              s.inside_candles, json.dumps(s.tags), s.source,
-             s.source_symbol, _now()))
+             s.source_symbol, s.status, _now()))
         self.conn.commit()
         return cur.rowcount > 0
+
+    def _ensure_setups_columns(self):
+        """Add new columns to setups for existing databases."""
+        cols = {row["name"] for row in self.conn.execute(
+            "PRAGMA table_info(setups)")}
+        if "status" not in cols:
+            self.conn.execute(
+                "ALTER TABLE setups ADD COLUMN status TEXT DEFAULT 'live'")
+        self.conn.commit()
+
+    def get_live_setups(self) -> list[sqlite3.Row]:
+        """Return setups with status='live' (still potentially alertable)."""
+        self._ensure_setups_columns()
+        return self.conn.execute(
+            "SELECT * FROM setups WHERE status='live' "
+            "ORDER BY c2_close_time DESC").fetchall()
+
+    def update_setup_status(self, setup_key: str, status: str,
+                            reason: str | None = None):
+        """Update a setup's status and optional reason."""
+        self._ensure_setups_columns()
+        if reason is not None:
+            self.conn.execute(
+                "UPDATE setups SET status=?, reason=? WHERE setup_key=?",
+                (status, reason, setup_key))
+        else:
+            self.conn.execute(
+                "UPDATE setups SET status=? WHERE setup_key=?",
+                (status, setup_key))
+        self.conn.commit()
 
     def list_setups(self, limit: int = 200) -> list[sqlite3.Row]:
         return self.conn.execute(

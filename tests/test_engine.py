@@ -1,6 +1,9 @@
 import unittest
 
-from crt_spotter.engine import check_heads_up, current_c1, evaluate_c2, scan_candles
+from crt_spotter.engine import (check_heads_up, current_c1, evaluate_c2,
+                                scan_candles)
+from crt_spotter.models import Setup
+from crt_spotter.scanner import _is_invalidated
 from tests.helpers import candle, cfg
 
 # C1 range 1.1000-1.1100, EQ 1.1050. Threshold max(2 ticks, spread)
@@ -222,6 +225,97 @@ class TestHeadsUpDuringC3(unittest.TestCase):
         hu = check_heads_up(c1, forming, cfg())
         self.assertIsNotNone(hu)
         self.assertEqual(hu.direction, "bearish")
+
+
+class TestInvalidation(unittest.TestCase):
+    """Invalidation: C3 re-sweeping the swept side kills a setup."""
+
+    def _make_setup(self, crh, crl, direction="bearish"):
+        c1 = candle(0, (crh + crl) / 2, crh, crl, (crh + crl) / 2)
+        c2 = candle(1, (crh + crl) / 2, crh, crl, (crh + crl) / 2)
+        return c1, c2
+
+    def test_bearish_invalidated_no_alert(self):
+        """C3 high above CRH + threshold -> invalidated, no setup alert."""
+        c1 = candle(0, 1.1050, 1.1100, 1.1000, 1.1060)
+        c2 = candle(1, 1.1060, 1.1118, 1.1010, 1.1030)  # sweeps CRH -> bearish setup
+        c3 = candle(2, 1.1030, 1.1125, 1.1005, 1.1040)  # C3 high > CRH + threshold
+
+        setup = Setup(
+            symbol="EURUSD", timeframe="daily", direction="bearish",
+            c1_open=c1.open_time, c1_close=c1.close_time,
+            crh=c1.high, crl=c1.low, eq=c1.eq,
+            c2_open=c2.open_time, c2_close_time=c2.close_time,
+            c2_close=c2.close,
+            sweep_extreme=c2.high,
+            sweep_depth=0.0018, sweep_depth_pct=18.0,
+            c3_open=c3.open_time, c3_close_time=None,
+        )
+        invalidated, extreme = _is_invalidated(setup, [c3], cfg())
+        self.assertTrue(invalidated)
+        self.assertEqual(extreme, c3.high)
+
+    def test_bullish_invalidated_no_alert(self):
+        """C3 low below CRL - threshold -> invalidated, no setup alert."""
+        c1 = candle(0, 1.1050, 1.1100, 1.1000, 1.1060)
+        c2 = candle(1, 1.1040, 1.1090, 1.0985, 1.1070)  # sweeps CRL -> bullish setup
+        c3 = candle(2, 1.1070, 1.1095, 1.0975, 1.1040)  # C3 low < CRL - threshold
+
+        setup = Setup(
+            symbol="EURUSD", timeframe="daily", direction="bullish",
+            c1_open=c1.open_time, c1_close=c1.close_time,
+            crh=c1.high, crl=c1.low, eq=c1.eq,
+            c2_open=c2.open_time, c2_close_time=c2.close_time,
+            c2_close=c2.close,
+            sweep_extreme=c2.low,
+            sweep_depth=0.0015, sweep_depth_pct=15.0,
+            c3_open=c3.open_time, c3_close_time=None,
+        )
+        invalidated, extreme = _is_invalidated(setup, [c3], cfg())
+        self.assertTrue(invalidated)
+        self.assertEqual(extreme, c3.low)
+
+    def test_c3_touches_crh_within_threshold_not_invalidated(self):
+        """C3 touches CRH but stays within threshold -> setup still valid."""
+        c1 = candle(0, 1.1050, 1.1100, 1.1000, 1.1060)
+        c2 = candle(1, 1.1060, 1.1118, 1.1010, 1.1030)  # sweeps CRH -> bearish setup
+        c3 = candle(2, 1.1030, 1.11005, 1.1015, 1.1040)  # high barely above CRH, within threshold
+
+        setup = Setup(
+            symbol="EURUSD", timeframe="daily", direction="bearish",
+            c1_open=c1.open_time, c1_close=c1.close_time,
+            crh=c1.high, crl=c1.low, eq=c1.eq,
+            c2_open=c2.open_time, c2_close_time=c2.close_time,
+            c2_close=c2.close,
+            sweep_extreme=c2.high,
+            sweep_depth=0.0018, sweep_depth_pct=18.0,
+            c3_open=c3.open_time, c3_close_time=None,
+        )
+        invalidated, extreme = _is_invalidated(setup, [c3], cfg())
+        self.assertFalse(invalidated)
+
+    def test_eurgbp_weekly_regression(self):
+        """EURGBP Weekly bearish: C3 re-swept above CRH -> invalidated, no alert.
+        C1 week of 2026-12-06: CRH 0.83801, CRL 0.83215.
+        C2 week of 2026-12-13: swept to 0.84135, closed inside at 0.83524.
+        C3 re-swept above CRH ~0.8388 -> invalidated."""
+        c1 = candle(0, 0.83508, 0.83801, 0.83215, 0.83700, symbol="EURGBP")
+        c2 = candle(1, 0.83700, 0.84135, 0.83200, 0.83524, symbol="EURGBP")
+        c3 = candle(2, 0.83524, 0.83880, 0.83300, 0.83700, symbol="EURGBP")
+
+        setup = Setup(
+            symbol="EURGBP", timeframe="weekly", direction="bearish",
+            c1_open=c1.open_time, c1_close=c1.close_time,
+            crh=c1.high, crl=c1.low, eq=c1.eq,
+            c2_open=c2.open_time, c2_close_time=c2.close_time,
+            c2_close=c2.close,
+            sweep_extreme=c2.high,
+            sweep_depth=0.00334, sweep_depth_pct=55.7,
+            c3_open=c3.open_time, c3_close_time=None,
+        )
+        invalidated, extreme = _is_invalidated(setup, [c3], cfg())
+        self.assertTrue(invalidated)
+        self.assertEqual(extreme, c3.high)
 
 
 if __name__ == "__main__":

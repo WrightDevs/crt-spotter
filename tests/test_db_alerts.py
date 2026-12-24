@@ -2,7 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from crt_spotter.alerts import TelegramSender, flush_outbox, format_setup_alert
+from crt_spotter.alerts import (TelegramSender, flush_outbox, format_invalidation,
+                                format_setup_alert)
 from crt_spotter.db import Database
 from crt_spotter.engine import scan_candles
 from crt_spotter.models import HeadsUp
@@ -78,6 +79,31 @@ class TestDedup(unittest.TestCase):
                        "below the range low", "closed back inside",
                        "Now (C3)", "London", "Data: live", "Spotter only"):
             self.assertIn(needle, text)
+
+    def test_invalidation_alert_format(self):
+        s = make_setup()
+        s.direction = "bearish"
+        s.crh = 1.1100
+        s.crl = 1.1000
+        text = format_invalidation(s, 1.1115)
+        self.assertIn("INVALIDATED", text)
+        self.assertIn("EURUSD", text)
+        self.assertIn("Daily", text)
+        self.assertIn("bearish", text)
+        self.assertIn("1.11150", text)
+        self.assertIn("Spotter only", text)
+
+    def test_invalidation_dedup_across_restart(self):
+        db = Database(self.path)
+        key = "invalidation:EURUSD:daily:bearish:2026-01-05T22:00:00+00:00:2026-01-06T22:00:00+00:00"
+        self.assertTrue(db.enqueue_alert(key, "invalidation", "invalidated msg"))
+        self.assertFalse(db.enqueue_alert(key, "invalidation", "invalidated msg"))
+        db.mark_sent(key)
+        db.close()
+        # Simulate restart
+        db2 = Database(self.path)
+        self.assertFalse(db2.enqueue_alert(key, "invalidation", "invalidated msg"))
+        db2.close()
 
 
 if __name__ == "__main__":

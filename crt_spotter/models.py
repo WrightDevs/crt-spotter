@@ -72,6 +72,8 @@ class Setup:
     source: str = ""
     source_symbol: str = ""
     data_status: str = "live"
+    invalidated: bool = False  # set True if C3 re-swept the swept side
+    status: str = "live"  # "live" | "invalidated" | "historical"
 
     @property
     def setup_key(self) -> str:

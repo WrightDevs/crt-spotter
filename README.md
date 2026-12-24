@@ -35,6 +35,19 @@ Standard library only (Python 3.10+). No dashboard. SQLite storage.
 - **Heads-up (optional, `heads_up_enabled`):** C1 swept but C2 still
   open, checked on each scan (closed 15m bars), labelled
   "developing, not confirmed", at most once per setup.
+- **Invalidation:** before a SETUP alert is sent, the forming C3 candle
+  is checked. Bearish setup: if C3 trades above CRH by at least
+  `max(2 ticks, spread)`, the setup is invalidated. Bullish setup:
+  if C3 trades below CRL by at least `max(2 ticks, spread)`,
+  invalidated. Invalidated setups are saved to the journal with a
+  reason but no live alert is sent. If a setup was already alerted and
+  a later scan finds C3 has since re-swept, one INVALIDATED follow-up
+  is sent (deduped once per setup). Only checked while C3 is the
+  currently-forming candle; once C3 closes, the setup's life is over.
+- **No stale alerts:** a SETUP alert is only sent if C3 is the
+  currently-forming candle. If a scan replays history and finds a
+  setup whose C3 already closed, it is saved to the journal as
+  historical/seeded but not alerted. Same for heads-ups.
 - The only other alert is a stale-data alert if bars stop arriving
   while the market is open. Missing/stale data is reported, never
   filled in.

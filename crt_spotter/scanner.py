@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from .aggregate import aggregate, aggregate_monthly, closed_candles
 from .alerts import (TelegramSender, flush_outbox, format_heads_up,
-                     format_setup_alert)
+                     format_invalidation, format_setup_alert)
 from .chart import render_chart
 from .config import Config
 from .db import Database
@@ -81,6 +81,37 @@ def analyse_symbol(symbol: str, bars, cfg: Config, now: datetime,
     return setups, heads_ups, info, daily_all, weekly_all
 
 
+def _candles_since_c2(candles_all: list, c2_close_time: datetime,
+                      now: datetime) -> list:
+    """Return closed candles whose open_time >= c2_close_time and
+    close_time <= now (candles since C2 closed, up to now)."""
+    result = []
+    for c in candles_all:
+        if c.open_time >= c2_close_time and c.close_time <= now:
+            result.append(c)
+    return result
+
+
+def _is_invalidated(s: Setup, candles_since_c2: list, cfg: Config):
+    """Check if C3 re-swept the swept side beyond the threshold.
+
+    Returns (invalidated: bool, extreme_price: float | None).
+    Bearish: any bar high > CRH + threshold invalidates.
+    Bullish: any bar low < CRL - threshold invalidates.
+    Uses the same threshold as sweep detection (max(2 ticks, spread)).
+    """
+    threshold = cfg.spread_floor(s.symbol, None)
+    if s.direction == "bearish":
+        for c in candles_since_c2:
+            if c.high > s.crh + threshold:
+                return True, c.high
+    else:  # bullish
+        for c in candles_since_c2:
+            if c.low < s.crl - threshold:
+                return True, c.low
+    return False, None
+
+
 def _render_setup_chart(s: Setup, candles_all: list, cfg: Config,
                         now: datetime) -> bytes | None:
     """Render a chart PNG for a setup. Returns None on any failure."""
@@ -113,7 +144,7 @@ def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
     provider = get_provider(provider_name or cfg.provider, cfg)
     start = now - timedelta(days=cfg.lookback_days)
     summary = {"symbols": {}, "new_setups": 0, "heads_ups": 0,
-               "stale": [], "errors": {}}
+               "invalidations": 0, "stale": [], "errors": {}}
 
     for symbol in (symbols or cfg.pairs):
         try:
@@ -142,28 +173,104 @@ def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
                     "No prices have been filled in.")
 
         latest_price = result.bars[-1].close if result.bars else None
+
+        # --- Process newly-detected setups ---
         for s in setups:
             s.data_status = "stale" if stale else "live"
             is_new = db.save_setup(s)
-            # Only alert setups whose C3 has just started (C2 closed
-            # within the last day for daily / week for weekly), so a
-            # first run does not spam historical setups.
-            fresh_window = timedelta(days=1 if s.timeframe == "daily" else 7)
-            if alert and now - s.c2_close_time <= fresh_window:
-                candles_all = daily_all if s.timeframe == "daily" else weekly_all
-                chart_bytes = None
-                if cfg.chart_enabled:
-                    chart_bytes = _render_setup_chart(s, candles_all, cfg, now)
-                if db.enqueue_alert(
-                        f"setup:{s.setup_key}", "setup",
-                        format_setup_alert(s, latest_price),
-                        chart_blob=chart_bytes):
-                    summary["new_setups"] += 1
-            elif is_new:
-                summary["new_setups"] += 0  # saved silently (historical)
+
+            # Determine if C3 is currently forming or already closed.
+            candles_all = daily_all if s.timeframe == "daily" else weekly_all
+            candles_since = _candles_since_c2(candles_all, s.c2_close_time, now)
+
+            # C3 already closed? -> historical/seed, no alert.
+            c3_closed = any(
+                c.open_time > s.c2_close_time and c.close_time <= now
+                for c in candles_all)
+            forming_now = any(
+                c.open_time > s.c2_close_time and c.close_time > now
+                for c in candles_all)
+
+            if not forming_now and c3_closed:
+                # C3 already closed: replayed history, seed quietly.
+                s.status = "historical"
+                db.update_setup_status(s.setup_key, "historical",
+                                       "seeded from historical replay")
+                continue
+
+            # C3 is forming: check invalidation before alerting.
+            invalidated, extreme_price = _is_invalidated(
+                s, candles_since, cfg)
+            if invalidated:
+                s.invalidated = True
+                s.status = "invalidated"
+                reason = (f"invalidated: C3 re-swept "
+                          f"{'CRH' if s.direction == 'bearish' else 'CRL'}")
+                db.update_setup_status(s.setup_key, "invalidated", reason)
+                continue  # no live SETUP alert for invalidated setups
+
+            # Valid setup with C3 forming: save as live and alert.
+            s.status = "live"
+            chart_bytes = None
+            if cfg.chart_enabled:
+                chart_bytes = _render_setup_chart(s, candles_all, cfg, now)
+            if db.enqueue_alert(
+                    f"setup:{s.setup_key}", "setup",
+                    format_setup_alert(s, latest_price),
+                    chart_blob=chart_bytes):
+                summary["new_setups"] += 1
+
+        # --- Check previously-alerted setups for invalidation follow-up ---
+        if alert:
+            live_setups = db.get_live_setups()
+            for row in live_setups:
+                # Only check setups for this symbol/timeframe
+                if row["symbol"] != symbol:
+                    continue
+                # C3 already closed? mark historical, stop tracking.
+                c3_close = row["c3_close_time"]
+                if c3_close is not None:
+                    db.update_setup_status(row["setup_key"], "historical",
+                                           "C3 closed")
+                    continue
+                # C3 is forming: check if it has since re-swept.
+                c2_close = datetime.fromisoformat(row["c2_close_time"])
+                candles_all = (daily_all if row["timeframe"] == "daily"
+                               else weekly_all)
+                candles_since = _candles_since_c2(candles_all, c2_close, now)
+                # Rebuild Setup from row for invalidation check.
+                s_row = Setup(
+                    symbol=row["symbol"], timeframe=row["timeframe"],
+                    direction=row["direction"],
+                    c1_open=datetime.fromisoformat(row["c1_open"]),
+                    c1_close=datetime.fromisoformat(row["c2_close_time"]),
+                    crh=row["crh"], crl=row["crl"], eq=row["eq"],
+                    c2_open=datetime.fromisoformat(row["c2_open"]),
+                    c2_close_time=datetime.fromisoformat(
+                        row["c2_close_time"]),
+                    c2_close=row["c2_close"],
+                    sweep_extreme=row["sweep_extreme"],
+                    sweep_depth=0.0, sweep_depth_pct=0.0,
+                    c3_open=datetime.fromisoformat(row["c3_open"])
+                    if row["c3_open"] else None,
+                    c3_close_time=None,
+                )
+                invalidated, extreme_price = _is_invalidated(
+                    s_row, candles_since, cfg)
+                if invalidated:
+                    # Send one INVALIDATED follow-up, deduped.
+                    key = f"invalidation:{s_row.setup_key}"
+                    msg = format_invalidation(s_row, extreme_price)
+                    if db.enqueue_alert(key, "invalidation", msg):
+                        db.update_setup_status(s_row.setup_key, "invalidated",
+                                               "C3 re-swept swept side")
+                        summary["invalidations"] += 1
+
         if alert:
             for hu, forming in heads_ups:
-                candles_all = daily_all if hu.timeframe == "daily" else weekly_all
+                # Heads-up only for currently-forming candle.
+                candles_all = (daily_all if hu.timeframe == "daily"
+                               else weekly_all)
                 chart_bytes = None
                 if cfg.chart_enabled:
                     chart_bytes = _render_heads_up_chart(

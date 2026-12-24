@@ -38,6 +38,24 @@ def format_setup_alert(s: Setup, current_price: float | None = None) -> str:
     ] + _alert_tail(s))
 
 
+def format_invalidation(s: Setup, re_sweep_price: float) -> str:
+    """Short invalidation follow-up message."""
+    arrow = "📈" if s.direction == "bullish" else "📉"
+    if s.direction == "bearish":
+        side = "above CRH"
+        action = "traded back above CRH"
+    else:
+        side = "below CRL"
+        action = "traded back below CRL"
+    return "\n".join([
+        f"{arrow} CRT INVALIDATED — {s.symbol} {s.timeframe.capitalize()} "
+        f"({s.direction})",
+        f"{action} {_fmt(s.symbol, re_sweep_price)} "
+        f"({side} {_fmt(s.symbol, s.crh if s.direction == 'bearish' else s.crl)}).",
+        "Setup no longer valid. Spotter only — your analysis, your entry.",
+    ])
+
+
 def format_heads_up(h: HeadsUp) -> str:
     arrow = "📈" if h.direction == "bullish" else "📉"
     return "\n\n".join([
