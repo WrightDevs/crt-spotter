@@ -55,5 +55,6 @@
   },
   "database": "data/crt_spotter.db",
   "csv_dir": "data/csv",
-  "lookback_days": 400
+  "lookback_days": 400,
+  "chart_enabled": true
 }

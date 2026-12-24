@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from .aggregate import aggregate, aggregate_monthly, closed_candles
-from .alerts import TelegramSender, flush_outbox, format_heads_up, format_setup_alert
+from .alerts import (TelegramSender, flush_outbox, format_heads_up,
+                     format_setup_alert)
+from .chart import render_chart
 from .config import Config
 from .db import Database
 from .engine import check_heads_up, current_c1, scan_candles
@@ -13,10 +15,13 @@ from .tags import apply_tags
 from .timeutil import bucket, market_open
 
 
-
 def analyse_symbol(symbol: str, bars, cfg: Config, now: datetime,
                    source: str = "", source_symbol: str = ""):
-    """Return (setups, heads_ups, coverage_info) for one symbol."""
+    """Return (setups, heads_ups, coverage_info, daily_all, weekly_all).
+
+    daily_all / weekly_all include forming candles (all buckets with bars)
+    so the chart renderer can locate the forming C3 / C2.
+    """
     daily_all = aggregate(bars, "daily")
     weekly_all = aggregate(bars, "weekly")
     daily = closed_candles(daily_all, now)
@@ -31,7 +36,8 @@ def analyse_symbol(symbol: str, bars, cfg: Config, now: datetime,
         return prior[-1] if prior else None
 
     for s in weekly_setups:
-        apply_tags(s, same_tf_history=weekly, htf_candles=aggregate_monthly(daily),
+        apply_tags(s, same_tf_history=weekly,
+                   htf_candles=aggregate_monthly(daily),
                    last_weekly=last_weekly_before(s.c1_open, exclude=s),
                    cfg=cfg)
     for s in daily_setups:
@@ -43,7 +49,7 @@ def analyse_symbol(symbol: str, bars, cfg: Config, now: datetime,
         s.source = source
         s.source_symbol = source_symbol
 
-    heads_ups = []
+    heads_ups = []  # list of (HeadsUp, forming_candle)
     if cfg.heads_up_enabled:
         for candles_all, candles_closed in ((daily_all, daily),
                                             (weekly_all, weekly)):
@@ -60,7 +66,7 @@ def analyse_symbol(symbol: str, bars, cfg: Config, now: datetime,
             if hu:
                 hu.source = source
                 hu.source_symbol = source_symbol
-                heads_ups.append(hu)
+                heads_ups.append((hu, forming[0]))
 
     info = {
         "daily_candles": len(daily), "weekly_candles": len(weekly),
@@ -72,7 +78,31 @@ def analyse_symbol(symbol: str, bars, cfg: Config, now: datetime,
         "first_bar": min((b.open_time for b in bars), default=None),
         "bar_count": len(bars),
     }
-    return setups, heads_ups, info
+    return setups, heads_ups, info, daily_all, weekly_all
+
+
+def _render_setup_chart(s: Setup, candles_all: list, cfg: Config,
+                        now: datetime) -> bytes | None:
+    """Render a chart PNG for a setup. Returns None on any failure."""
+    # C3 forming: first candle after C2's close.
+    forming = None
+    for c in candles_all:
+        if c.open_time > s.c2_close_time:
+            forming = c
+            break
+    try:
+        return render_chart(candles_all, s, cfg, forming=forming)
+    except Exception:  # noqa: BLE001 — chart must never block an alert
+        return None
+
+
+def _render_heads_up_chart(hu, forming, candles_all: list,
+                           cfg: Config) -> bytes | None:
+    """Render a chart PNG for a heads-up. Returns None on any failure."""
+    try:
+        return render_chart(candles_all, hu, cfg, forming=forming)
+    except Exception:  # noqa: BLE001 — chart must never block an alert
+        return None
 
 
 def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
@@ -91,7 +121,8 @@ def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
         except ProviderError as e:
             summary["errors"][symbol] = str(e)
             continue
-        setups, heads_ups, info = analyse_symbol(
+        (setups, heads_ups, info,
+         daily_all, weekly_all) = analyse_symbol(
             symbol, result.bars, cfg, now,
             source=result.source, source_symbol=result.source_symbol)
         summary["symbols"][symbol] = info
@@ -119,15 +150,28 @@ def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
             # first run does not spam historical setups.
             fresh_window = timedelta(days=1 if s.timeframe == "daily" else 7)
             if alert and now - s.c2_close_time <= fresh_window:
-                if db.enqueue_alert(f"setup:{s.setup_key}", "setup",
-                                    format_setup_alert(s, latest_price)):
+                candles_all = daily_all if s.timeframe == "daily" else weekly_all
+                chart_bytes = None
+                if cfg.chart_enabled:
+                    chart_bytes = _render_setup_chart(s, candles_all, cfg, now)
+                if db.enqueue_alert(
+                        f"setup:{s.setup_key}", "setup",
+                        format_setup_alert(s, latest_price),
+                        chart_blob=chart_bytes):
                     summary["new_setups"] += 1
             elif is_new:
                 summary["new_setups"] += 0  # saved silently (historical)
         if alert:
-            for hu in heads_ups:
-                if db.enqueue_alert(hu.dedup_key, "heads_up",
-                                    format_heads_up(hu)):
+            for hu, forming in heads_ups:
+                candles_all = daily_all if hu.timeframe == "daily" else weekly_all
+                chart_bytes = None
+                if cfg.chart_enabled:
+                    chart_bytes = _render_heads_up_chart(
+                        hu, forming, candles_all, cfg)
+                if db.enqueue_alert(
+                        hu.dedup_key, "heads_up",
+                        format_heads_up(hu),
+                        chart_blob=chart_bytes):
                     summary["heads_ups"] += 1
 
     if alert:

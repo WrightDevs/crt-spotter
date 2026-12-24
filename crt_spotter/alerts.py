@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import urllib.request
 
 from .models import HeadsUp, Setup
@@ -50,6 +51,34 @@ def format_heads_up(h: HeadsUp) -> str:
     ])
 
 
+def caption_setup(s: Setup, current_price: float | None = None) -> str:
+    """Short caption for the photo (under 1024 chars)."""
+    price = current_price if current_price is not None else s.c2_close
+    side = "above EQ" if price > s.eq else \
+        "below EQ" if price < s.eq else "at EQ"
+    arrow = "📈" if s.direction == "bullish" else "📉"
+    return (
+        f"{arrow} {s.symbol} {s.timeframe.capitalize()} CRT — {s.direction}\n"
+        f"CRH {_fmt(s.symbol, s.crh)} | EQ {_fmt(s.symbol, s.eq)} | "
+        f"CRL {_fmt(s.symbol, s.crl)}\n"
+        f"Sweep {_fmt(s.symbol, s.sweep_extreme)} "
+        f"({s.sweep_depth_pct:.1f}% of range)\n"
+        f"C2 close {_fmt(s.symbol, s.c2_close)}\n"
+        f"Now {_fmt(s.symbol, price)} — {side}"
+    )
+
+
+def caption_heads_up(h: HeadsUp) -> str:
+    arrow = "📈" if h.direction == "bullish" else "📉"
+    return (
+        f"{arrow} {h.symbol} {h.timeframe.capitalize()} CRT — "
+        f"{h.direction} (developing)\n"
+        f"CRH {_fmt(h.symbol, h.crh)} | EQ {_fmt(h.symbol, h.eq)} | "
+        f"CRL {_fmt(h.symbol, h.crl)}\n"
+        f"Swept {_fmt(h.symbol, h.sweep_extreme)} — C2 still open"
+    )
+
+
 def _alert_tail(s: Setup) -> list[str]:
     lines = []
     if s.tags:
@@ -69,6 +98,39 @@ def _alert_tail(s: Setup) -> list[str]:
     return lines
 
 
+def _multipart_form_data(fields: dict, files: dict) -> tuple[bytes, str]:
+    """Build multipart/form-data body for urllib.
+
+    fields: dict of name -> str
+    files: dict of name -> (filename, bytes, content_type)
+    Returns (body_bytes, content_type_header).
+    """
+    boundary = "----CRTSpotterBoundary" + os.urandom(8).hex()
+    parts = []
+
+    for name, value in fields.items():
+        parts.append(f"--{boundary}".encode())
+        parts.append(f'Content-Disposition: form-data; name="{name}"'.encode())
+        parts.append(b"Content-Type: text/plain; charset=utf-8")
+        parts.append(b"")
+        parts.append(str(value).encode("utf-8"))
+
+    for name, (filename, data, ctype) in files.items():
+        parts.append(f"--{boundary}".encode())
+        parts.append(
+            f'Content-Disposition: form-data; name="{name}"; '
+            f'filename="{filename}"'.encode())
+        parts.append(f"Content-Type: {ctype}".encode())
+        parts.append(b"")
+        parts.append(data)
+
+    parts.append(f"--{boundary}--".encode())
+    parts.append(b"")
+    body = b"\r\n".join(parts)
+    content_type = f"multipart/form-data; boundary={boundary}"
+    return body, content_type
+
+
 class TelegramSender:
     """Sends via Telegram Bot API. Dry-run when token/chat not set.
 
@@ -80,6 +142,7 @@ class TelegramSender:
         self.chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
         self.dry_run = dry_run or not (self.token and self.chat_id)
 
+    # -- text -----------------------------------------------------------
     def send(self, message: str) -> bool:
         """True if actually sent to Telegram, False if dry-run."""
         if self.dry_run:
@@ -97,14 +160,106 @@ class TelegramSender:
             raise RuntimeError(f"Telegram API error: {body.get('description')}")
         return True
 
+    # -- photo ----------------------------------------------------------
+    def send_photo(self, photo_bytes: bytes, caption: str) -> bool:
+        """Send a photo via sendPhoto (multipart/form-data, urllib only).
+
+        True if actually sent, False if dry-run.
+        """
+        if self.dry_run:
+            print("[dry-run telegram photo] "
+                  f"{len(photo_bytes)} bytes, caption: {caption[:60]}...")
+            return False
+        url = f"https://api.telegram.org/bot{self.token}/sendPhoto"
+        body, content_type = _multipart_form_data(
+            {"chat_id": self.chat_id, "caption": caption},
+            {"photo": ("chart.png", photo_bytes, "image/png")},
+        )
+        req = urllib.request.Request(
+            url, data=body,
+            headers={"Content-Type": content_type})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body_json = json.loads(resp.read())
+        if not body_json.get("ok"):
+            raise RuntimeError(
+                f"Telegram API error: {body_json.get('description')}")
+        return True
+
 
 def flush_outbox(db, sender: TelegramSender) -> dict:
-    sent = dry = 0
+    """Flush pending alerts: photo first (with caption), then full text.
+
+    Tracks photo_sent / text_sent separately so a partial failure never
+    resends the part that already went out. Dry-run consumes nothing.
+    Returns {"sent": n, "dry_run": n, "photo_sent": n, "text_sent": n}.
+    """
+    sent = dry = photo_sent = text_sent = 0
     for row in db.pending_alerts():
-        if sender.send(row["message"]):
-            db.mark_sent(row["dedup_key"])
-            sent += 1
-        else:
-            db.mark_dry_run(row["dedup_key"])
+        key = row["dedup_key"]
+        message = row["message"]
+        chart_blob = row["chart_blob"] if "chart_blob" in row.keys() else None
+        already_photo = bool(row["photo_sent"]) if "photo_sent" in row.keys() else False
+        already_text = bool(row["text_sent"]) if "text_sent" in row.keys() else False
+
+        if sender.dry_run:
+            if chart_blob is not None:
+                path = f"/tmp/crt_alert_{key.replace(':', '_')}.png"
+                with open(path, "wb") as f:
+                    f.write(chart_blob)
+                print(f"[dry-run chart] wrote {path} "
+                      f"({len(chart_blob)} bytes)")
+            print("[dry-run telegram]\n" + message + "\n")
+            db.mark_dry_run(key)
             dry += 1
-    return {"sent": sent, "dry_run": dry}
+            continue
+
+        # --- Photo first ---
+        photo_ok = True  # nothing to send if no chart
+        if chart_blob is not None and not already_photo:
+            try:
+                caption = caption_setup_from_row(row)
+                photo_ok = sender.send_photo(chart_blob, caption)
+                if photo_ok:
+                    db.mark_photo_sent(key)
+                    photo_sent += 1
+            except Exception as e:  # noqa: BLE001
+                print(f"[chart photo send failed] {key}: {e}")
+                photo_ok = False
+
+        # --- Text second ---
+        text_ok = True
+        if not already_text:
+            try:
+                text_ok = sender.send(message)
+                if text_ok:
+                    db.mark_text_sent(key)
+                    text_sent += 1
+            except Exception as e:  # noqa: BLE001
+                print(f"[text send failed] {key}: {e}")
+                text_ok = False
+
+        # --- Mark fully sent when both parts are done (or text done
+        #     and there was no chart) ---
+        chart_required = chart_blob is not None
+        if (not chart_required or photo_ok) and text_ok:
+            db.mark_sent(key)
+            sent += 1
+
+    return {"sent": sent, "dry_run": dry,
+            "photo_sent": photo_sent, "text_sent": text_sent}
+
+
+def caption_setup_from_row(row: sqlite3.Row) -> str:
+    """Build a short caption from an outbox row for the photo.
+
+    Used by flush_outbox when re-sending after a restart.
+    """
+    # The row message contains the full text alert; we extract the header
+    # line and the CRH/EQ/CRL lines for a short caption.
+    lines = row["message"].split("\n")
+    header = lines[0] if lines else "CRT Alert"
+    price_lines = [l for l in lines if l.startswith(("Top of range", "Midpoint", "Bottom of range"))]
+    short = "\n".join([header] + price_lines[:3])
+    if len(short) > 900:
+        short = short[:900] + "..."
+    return short

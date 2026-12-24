@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS alerts_outbox (
     dedup_key TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     message TEXT NOT NULL,
+    chart_blob BLOB,          -- PNG chart bytes, or NULL if rendering failed
+    photo_sent INTEGER NOT NULL DEFAULT 0,
+    text_sent INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',  -- pending | sent
     dry_run_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
@@ -82,17 +85,32 @@ class Database:
             (limit,)).fetchall()
 
     # -- alert outbox (persistent dedup across restarts) ----------------
-    def enqueue_alert(self, dedup_key: str, kind: str, message: str) -> bool:
+    def enqueue_alert(self, dedup_key: str, kind: str, message: str,
+                      chart_blob: bytes | None = None) -> bool:
         """Queue an alert exactly once. False = already queued/sent."""
+        self._ensure_outbox_columns()
         cur = self.conn.execute(
             """INSERT OR IGNORE INTO alerts_outbox
-               (dedup_key, kind, message, status, created_at)
-               VALUES (?, ?, ?, 'pending', ?)""",
-            (dedup_key, kind, message, _now()))
+               (dedup_key, kind, message, chart_blob, status, created_at)
+               VALUES (?, ?, ?, ?, 'pending', ?)""",
+            (dedup_key, kind, message, chart_blob, _now()))
         self.conn.commit()
         return cur.rowcount > 0
 
+    def _ensure_outbox_columns(self):
+        """Add new columns to alerts_outbox for existing databases."""
+        cols = {row["name"] for row in self.conn.execute(
+            "PRAGMA table_info(alerts_outbox)")}
+        if "chart_blob" not in cols:
+            self.conn.execute("ALTER TABLE alerts_outbox ADD COLUMN chart_blob BLOB")
+        if "photo_sent" not in cols:
+            self.conn.execute("ALTER TABLE alerts_outbox ADD COLUMN photo_sent INTEGER NOT NULL DEFAULT 0")
+        if "text_sent" not in cols:
+            self.conn.execute("ALTER TABLE alerts_outbox ADD COLUMN text_sent INTEGER NOT NULL DEFAULT 0")
+        self.conn.commit()
+
     def pending_alerts(self) -> list[sqlite3.Row]:
+        self._ensure_outbox_columns()
         return self.conn.execute(
             "SELECT * FROM alerts_outbox WHERE status='pending' "
             "ORDER BY created_at").fetchall()
@@ -101,6 +119,18 @@ class Database:
         self.conn.execute(
             "UPDATE alerts_outbox SET status='sent', sent_at=? "
             "WHERE dedup_key=?", (_now(), dedup_key))
+        self.conn.commit()
+
+    def mark_photo_sent(self, dedup_key: str):
+        self.conn.execute(
+            "UPDATE alerts_outbox SET photo_sent=1 "
+            "WHERE dedup_key=?", (dedup_key,))
+        self.conn.commit()
+
+    def mark_text_sent(self, dedup_key: str):
+        self.conn.execute(
+            "UPDATE alerts_outbox SET text_sent=1 "
+            "WHERE dedup_key=?", (dedup_key,))
         self.conn.commit()
 
     def mark_dry_run(self, dedup_key: str):

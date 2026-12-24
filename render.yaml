@@ -7,7 +7,7 @@ services:
     name: crt-spotter
     runtime: python
     plan: starter
-    buildCommand: "true"
+    buildCommand: "pip install -r requirements.txt"
     startCommand: python3 -m crt_spotter loop --interval-seconds 1800
     disk:
       name: crt-spotter-data

@@ -19,6 +19,7 @@ class Config:
     max_inside_candles: int = 5
     stale_minutes: int = 45
     lookback_days: int = 400
+    chart_enabled: bool = True
     prior_level_lookback: dict = field(
         default_factory=lambda: {"daily": 20, "weekly": 12})
     fvg_lookback: dict = field(

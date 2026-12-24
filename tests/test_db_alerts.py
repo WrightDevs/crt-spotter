@@ -50,7 +50,8 @@ class TestDedup(unittest.TestCase):
         db.enqueue_alert("setup:y", "setup", "msg")
         sender = TelegramSender(dry_run=True)
         result = flush_outbox(db, sender)
-        self.assertEqual(result, {"sent": 0, "dry_run": 1})
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual(result["dry_run"], 1)
         self.assertEqual(len(db.pending_alerts()), 1)  # still pending
         db.close()
 
