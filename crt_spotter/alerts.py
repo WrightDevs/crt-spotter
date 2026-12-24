@@ -21,7 +21,7 @@ def format_setup_alert(s: Setup, current_price: float | None = None) -> str:
     side = "above EQ" if price > s.eq else \
         "below EQ" if price < s.eq else "at EQ"
     arrow = "📈" if s.direction == "bullish" else "📉"
-    return "\n".join([
+    return "\n\n".join([
         f"{arrow} CRT SETUP — {s.symbol} {s.timeframe.capitalize()} {s.direction.upper()}",
         f"C1: CRH {_fmt(s.symbol, s.crh)} | CRL {_fmt(s.symbol, s.crl)} | EQ {_fmt(s.symbol, s.eq)}",
         f"Sweep: {_fmt(s.symbol, s.sweep_extreme)} | C2 close: {_fmt(s.symbol, s.c2_close)}",
@@ -31,7 +31,7 @@ def format_setup_alert(s: Setup, current_price: float | None = None) -> str:
 
 def format_heads_up(h: HeadsUp) -> str:
     arrow = "📈" if h.direction == "bullish" else "📉"
-    return "\n".join([
+    return "\n\n".join([
         f"{arrow} CRT HEADS-UP — {h.symbol} {h.timeframe.capitalize()} "
         f"{h.direction.upper()} (developing)",
         f"C1: CRH {_fmt(h.symbol, h.crh)} | CRL {_fmt(h.symbol, h.crl)} "
