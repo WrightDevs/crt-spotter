@@ -8,7 +8,7 @@ services:
     runtime: python
     plan: starter
     buildCommand: "true"
-    startCommand: python3 -m crt_spotter loop --interval-seconds 900
+    startCommand: python3 -m crt_spotter loop --interval-seconds 1800
     disk:
       name: crt-spotter-data
       mountPath: /data
