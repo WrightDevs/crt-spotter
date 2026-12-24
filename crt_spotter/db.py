@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .models import Setup
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS setups (
+    setup_key TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    c1_open TEXT NOT NULL,
+    c2_open TEXT NOT NULL,
+    c2_close_time TEXT NOT NULL,
+    crh REAL, crl REAL, eq REAL,
+    sweep_extreme REAL, sweep_depth_pct REAL, c2_close REAL,
+    sweep_time TEXT, inside_candles INTEGER,
+    tags TEXT, source TEXT, source_symbol TEXT,
+    taken TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alerts_outbox (
+    dedup_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | sent
+    dry_run_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    sent_at TEXT
+);
+CREATE TABLE IF NOT EXISTS state (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.path))
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(SCHEMA)
+        self.conn.commit()
+
+    def close(self):
+        self.conn.close()
+
+    # -- setups ---------------------------------------------------------
+    def save_setup(self, s: Setup) -> bool:
+        """Insert setup; returns False if it already existed."""
+        cur = self.conn.execute(
+            """INSERT OR IGNORE INTO setups
+               (setup_key, symbol, timeframe, direction, c1_open, c2_open,
+                c2_close_time, crh, crl, eq, sweep_extreme, sweep_depth_pct,
+                c2_close, sweep_time, inside_candles, tags, source,
+                source_symbol, taken, reason, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '', '', ?)""",
+            (s.setup_key, s.symbol, s.timeframe, s.direction,
+             s.c1_open.isoformat(), s.c2_open.isoformat(),
+             s.c2_close_time.isoformat(), s.crh, s.crl, s.eq,
+             s.sweep_extreme, s.sweep_depth_pct, s.c2_close,
+             s.sweep_time.isoformat() if s.sweep_time else None,
+             s.inside_candles, json.dumps(s.tags), s.source,
+             s.source_symbol, _now()))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def list_setups(self, limit: int = 200) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM setups ORDER BY c2_close_time DESC LIMIT ?",
+            (limit,)).fetchall()
+
+    # -- alert outbox (persistent dedup across restarts) ----------------
+    def enqueue_alert(self, dedup_key: str, kind: str, message: str) -> bool:
+        """Queue an alert exactly once. False = already queued/sent."""
+        cur = self.conn.execute(
+            """INSERT OR IGNORE INTO alerts_outbox
+               (dedup_key, kind, message, status, created_at)
+               VALUES (?, ?, ?, 'pending', ?)""",
+            (dedup_key, kind, message, _now()))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def pending_alerts(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM alerts_outbox WHERE status='pending' "
+            "ORDER BY created_at").fetchall()
+
+    def mark_sent(self, dedup_key: str):
+        self.conn.execute(
+            "UPDATE alerts_outbox SET status='sent', sent_at=? "
+            "WHERE dedup_key=?", (_now(), dedup_key))
+        self.conn.commit()
+
+    def mark_dry_run(self, dedup_key: str):
+        # Dry-run does NOT consume the alert: it stays pending so a later
+        # live run can still send it once.
+        self.conn.execute(
+            "UPDATE alerts_outbox SET dry_run_count=dry_run_count+1 "
+            "WHERE dedup_key=?", (dedup_key,))
+        self.conn.commit()
+
+    def alert_exists(self, dedup_key: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM alerts_outbox WHERE dedup_key=?",
+            (dedup_key,)).fetchone()
+        return row is not None
+
+    # -- key/value state --------------------------------------------------
+    def set_state(self, key: str, value: str):
+        self.conn.execute(
+            "INSERT INTO state(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value))
+        self.conn.commit()
+
+    def get_state(self, key: str):
+        row = self.conn.execute(
+            "SELECT value FROM state WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None

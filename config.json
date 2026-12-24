@@ -1,0 +1,59 @@
+{
+  "pairs": [
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY",
+    "AUDUSD",
+    "NZDUSD",
+    "USDCAD",
+    "USDCHF",
+    "EURJPY",
+    "GBPJPY",
+    "EURGBP",
+    "XAUUSD",
+    "XAGUSD"
+  ],
+  "provider": "yahoo",
+  "heads_up_enabled": true,
+  "max_inside_candles": 5,
+  "stale_minutes": 45,
+  "prior_level_lookback": {
+    "daily": 20,
+    "weekly": 12
+  },
+  "fvg_lookback": {
+    "daily": 12,
+    "weekly": 12
+  },
+  "tick_size": {
+    "EURUSD": 1e-05,
+    "GBPUSD": 1e-05,
+    "USDJPY": 0.001,
+    "AUDUSD": 1e-05,
+    "NZDUSD": 1e-05,
+    "USDCAD": 1e-05,
+    "USDCHF": 1e-05,
+    "EURJPY": 0.001,
+    "GBPJPY": 0.001,
+    "EURGBP": 1e-05,
+    "XAUUSD": 0.01,
+    "XAGUSD": 0.001
+  },
+  "assumed_spread": {
+    "EURUSD": 0.0001,
+    "GBPUSD": 0.00015,
+    "USDJPY": 0.015,
+    "AUDUSD": 0.00015,
+    "NZDUSD": 0.0002,
+    "USDCAD": 0.0002,
+    "USDCHF": 0.0002,
+    "EURJPY": 0.025,
+    "GBPJPY": 0.03,
+    "EURGBP": 0.0002,
+    "XAUUSD": 0.35,
+    "XAGUSD": 0.03
+  },
+  "database": "data/crt_spotter.db",
+  "csv_dir": "data/csv",
+  "lookback_days": 400
+}
