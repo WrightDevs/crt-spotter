@@ -56,5 +56,11 @@
   "database": "data/crt_spotter.db",
   "csv_dir": "data/csv",
   "lookback_days": 400,
-  "chart_enabled": true
+  "chart_enabled": true,
+  "max_api_credits_per_day": 750,
+  "api_pace_seconds": 8.0,
+  "api_batch_size": 6,
+  "api_batch_pause_seconds": 65.0,
+  "incremental_window_days": 3,
+  "api_sleep_enabled": true
 }

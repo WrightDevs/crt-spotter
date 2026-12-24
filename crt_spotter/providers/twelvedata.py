@@ -21,7 +21,10 @@ def td_symbol(symbol: str) -> str:
 
 def parse_time_series(payload: dict, symbol: str) -> list[Bar]:
     if payload.get("status") == "error":
-        raise ProviderError(f"twelvedata: {payload.get('message')}")
+        msg = payload.get("message", "")
+        if "429" in msg or "rate" in msg.lower() or "limit" in msg.lower():
+            raise ProviderError(f"twelvedata: rate-limited: {msg}")
+        raise ProviderError(f"twelvedata: {msg}")
     bars = []
     for row in payload.get("values", []):
         t = datetime.strptime(row["datetime"], "%Y-%m-%d %H:%M:%S")
@@ -45,6 +48,7 @@ class TwelveDataProvider(Provider):
                 "TWELVEDATA_API_KEY not set (see README setup)")
         bars: dict[datetime, Bar] = {}
         cursor_end = end
+        api_calls = 0
         while cursor_end > start:
             params = urllib.parse.urlencode({
                 "symbol": td_symbol(symbol), "interval": "15min",
@@ -53,8 +57,14 @@ class TwelveDataProvider(Provider):
                 "end_date": cursor_end.strftime("%Y-%m-%d %H:%M:%S"),
                 "apikey": key,
             })
-            payload = self.http_json(
-                f"https://api.twelvedata.com/time_series?{params}")
+            try:
+                payload = self.http_json(
+                    f"https://api.twelvedata.com/time_series?{params}")
+            except ProviderError as e:
+                if "rate-limited" in str(e):
+                    raise  # re-raise rate-limit for scanner to skip
+                raise
+            api_calls += 1
             got = parse_time_series(payload, symbol)
             if not got:
                 break
@@ -69,4 +79,5 @@ class TwelveDataProvider(Provider):
         return FetchResult(
             bars=result, source="twelvedata",
             source_symbol=td_symbol(symbol),
-            price_basis="mid-style OHLC (no bid/ask spread)")
+            price_basis="mid-style OHLC (no bid/ask spread)",
+            api_calls=api_calls)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .models import Setup
@@ -40,6 +40,25 @@ CREATE TABLE IF NOT EXISTS alerts_outbox (
 CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY,
     value TEXT
+);
+CREATE TABLE IF NOT EXISTS bars (
+    symbol TEXT NOT NULL,
+    open_time TEXT NOT NULL,
+    open REAL NOT NULL,
+    high REAL NOT NULL,
+    low REAL NOT NULL,
+    close REAL NOT NULL,
+    spread REAL,
+    source TEXT NOT NULL,
+    source_symbol TEXT NOT NULL,
+    interval_minutes INTEGER NOT NULL DEFAULT 15,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (symbol, open_time)
+);
+CREATE TABLE IF NOT EXISTS api_credits (
+    utc_date TEXT NOT NULL,
+    credits_used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (utc_date)
 );
 """
 
@@ -191,3 +210,95 @@ class Database:
         row = self.conn.execute(
             "SELECT value FROM state WHERE key=?", (key,)).fetchone()
         return row["value"] if row else None
+
+    # -- cached bars ------------------------------------------------------
+    def save_bars(self, symbol: str, bars: list) -> int:
+        """Upsert intraday bars into the cache. Returns rows written."""
+        self._ensure_bars_columns()
+        now = _now()
+        rows = 0
+        for b in bars:
+            self.conn.execute(
+                """INSERT OR REPLACE INTO bars
+                   (symbol, open_time, open, high, low, close, spread,
+                    source, source_symbol, interval_minutes, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (symbol, b.open_time.isoformat(), b.open, b.high, b.low,
+                 b.close, b.spread, b.source_symbol, b.source_symbol,
+                 b.interval_minutes, now))
+            rows += 1
+        self.conn.commit()
+        return rows
+
+    def _ensure_bars_columns(self):
+        """Add bars table columns for existing databases (idempotent)."""
+        # bars table is created in SCHEMA; this is a no-op guard.
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS bars ("
+            "symbol TEXT NOT NULL, open_time TEXT NOT NULL,"
+            " open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,"
+            " close REAL NOT NULL, spread REAL, source TEXT NOT NULL,"
+            " source_symbol TEXT NOT NULL, interval_minutes INTEGER NOT NULL DEFAULT 15,"
+            " updated_at TEXT NOT NULL, PRIMARY KEY (symbol, open_time))")
+        self.conn.commit()
+
+    def get_cached_bars(self, symbol: str, start: datetime,
+                        end: datetime) -> list:
+        """Return cached bars for `symbol` in [start, end], chronological."""
+        self._ensure_bars_columns()
+        rows = self.conn.execute(
+            """SELECT open_time, open, high, low, close, spread,
+                      source_symbol, interval_minutes
+                 FROM bars
+                WHERE symbol = ? AND open_time >= ? AND open_time <= ?
+                ORDER BY open_time""",
+            (symbol, start.isoformat(), end.isoformat())).fetchall()
+        from .models import Bar
+        from datetime import timezone
+        return [Bar(
+            symbol=symbol,
+            open_time=datetime.fromisoformat(r["open_time"]).replace(tzinfo=timezone.utc),
+            open=r["open"], high=r["high"], low=r["low"], close=r["close"],
+            spread=r["spread"],
+            source_symbol=r["source_symbol"],
+            interval_minutes=r["interval_minutes"]) for r in rows]
+
+    def get_cached_extent(self, symbol: str):
+        """Return (min_open_time, max_open_time) cached for symbol, or (None, None)."""
+        self._ensure_bars_columns()
+        row = self.conn.execute(
+            """SELECT MIN(open_time) as mn, MAX(open_time) as mx
+                 FROM bars WHERE symbol = ?""", (symbol,)).fetchone()
+        if row is None or row["mn"] is None:
+            return None, None
+        from datetime import timezone
+        return (datetime.fromisoformat(row["mn"]).replace(tzinfo=timezone.utc),
+                datetime.fromisoformat(row["mx"]).replace(tzinfo=timezone.utc))
+
+    def prune_bars(self, keep_days: int, buffer_days: int = 7) -> int:
+        """Delete cached bars older than keep_days + buffer_days from now.
+        Returns rows deleted."""
+        self._ensure_bars_columns()
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(days=keep_days + buffer_days)).isoformat()
+        cur = self.conn.execute(
+            "DELETE FROM bars WHERE open_time < ?", (cutoff,))
+        self.conn.commit()
+        return cur.rowcount
+
+    # -- API credit tracking ---------------------------------------------
+    def record_api_credits(self, utc_date: str, count: int = 1):
+        """Increment credits used for a UTC date."""
+        self.conn.execute(
+            """INSERT INTO api_credits (utc_date, credits_used)
+               VALUES (?, ?)
+               ON CONFLICT(utc_date) DO UPDATE SET credits_used = credits_used + ?""",
+            (utc_date, count, count))
+        self.conn.commit()
+
+    def get_api_credits(self, utc_date: str) -> int:
+        """Return credits used so far on a UTC date."""
+        row = self.conn.execute(
+            "SELECT credits_used FROM api_credits WHERE utc_date = ?",
+            (utc_date,)).fetchone()
+        return row["credits_used"] if row else 0

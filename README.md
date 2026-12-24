@@ -89,10 +89,34 @@ limit, stale threshold, tag lookbacks and lookback days.
 | **Yahoo Finance** | 10 FX yes; **spot metals no** (GC=F/SI=F futures proxies, labelled) | 15m ~60 trading days, then 60m backfill | No | Free, unofficial endpoint | Used for the proof run so it could run with no key. Indicative prices; check Yahoo's terms. Fine to start, not ideal forever. |
 
 **Recommendation:** start live on **Twelve Data Grow** (or free Basic
-to test — note a full 12-pair scan with 400-day lookback uses roughly
-8 credits/pair, so reduce `lookback_days` or scan less often on the
-free tier), or the **MT5 CSV collector** if matching your broker
+to test), or the **MT5 CSV collector** if matching your broker
 charts matters more. Keep Yahoo as the no-key fallback.
+
+## Twelve Data credit management (free Basic: 800 credits/day, 8/min)
+
+To avoid burning the daily credit cap on every scan, the tool caches
+intraday bars in SQLite (on the Render persistent disk) and only
+fetches a small recent window per scan:
+
+- **Backfill (first run):** if the cache doesn't cover `lookback_days`,
+  the missing history is fetched once with pagination. This uses
+  roughly `lookback_days * 12 pairs / 5000` credits — a one-time cost.
+- **Incremental scans:** after backfill, each scan fetches only the
+  last `incremental_window_days` (default 3) — exactly 1 API call per
+  pair (~12 credits/scan at 30-min intervals, ~576/day).
+- **Pacing:** calls are spaced `api_pace_seconds` apart (default 8s),
+  with a longer pause between batches of `api_batch_size` pairs, to
+  stay under the 8-credits/minute limit.
+- **Credit budget guard:** `max_api_credits_per_day` (default 750)
+  caps daily usage under the 800 free tier. When reached, fetching is
+  skipped for the rest of the UTC day and a clear message is logged.
+- **Rate-limit handling:** on HTTP 429 or a Twelve Data rate-limit
+  error, the affected symbol is skipped for that scan; no tight retry,
+  and other symbols and the outbox flush are not blocked.
+
+Edit `config.json` to tune: `max_api_credits_per_day`, `api_pace_seconds`,
+`api_batch_size`, `api_batch_pause_seconds`, `incremental_window_days`,
+`api_sleep_enabled` (set `false` to disable pacing, e.g. in tests).
 
 ## Setup
 

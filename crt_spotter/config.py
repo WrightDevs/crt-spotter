@@ -20,6 +20,13 @@ class Config:
     stale_minutes: int = 45
     lookback_days: int = 400
     chart_enabled: bool = True
+    # -- Twelve Data credit management -----------------------------------
+    max_api_credits_per_day: int = 750   # under the 800/day free cap
+    api_pace_seconds: float = 8.0        # min seconds between API calls
+    api_batch_size: int = 6              # pairs per batch before pause
+    api_batch_pause_seconds: float = 65.0  # pause between batches
+    incremental_window_days: int = 3     # recent window for incremental fetch
+    api_sleep_enabled: bool = True       # set False in tests (no real sleep)
     prior_level_lookback: dict = field(
         default_factory=lambda: {"daily": 20, "weekly": 12})
     fvg_lookback: dict = field(

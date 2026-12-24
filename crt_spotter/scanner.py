@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 
 from .aggregate import aggregate, aggregate_monthly, closed_candles
@@ -13,6 +14,27 @@ from .models import Setup
 from .providers import ProviderError, get_provider
 from .tags import apply_tags
 from .timeutil import bucket, market_open
+
+
+def _pace(last_call: list, cfg: Config) -> None:
+    """Enforce minimum seconds between API calls (no-op in tests)."""
+    if not cfg.api_sleep_enabled:
+        last_call[0] = time.time()
+        return
+    now_ts = time.time()
+    elapsed = now_ts - last_call[0]
+    if elapsed < cfg.api_pace_seconds:
+        time.sleep(cfg.api_pace_seconds - elapsed)
+    last_call[0] = time.time()
+
+
+def _batch_pause(batch_index: int, batch_size: int, cfg: Config,
+                 last_call: list) -> None:
+    """Pause between batches of symbol fetches to stay under 8 calls/min."""
+    if not cfg.api_sleep_enabled:
+        return
+    if batch_index > 0 and batch_index % cfg.api_batch_size == 0:
+        time.sleep(cfg.api_batch_pause_seconds)
 
 
 def analyse_symbol(symbol: str, bars, cfg: Config, now: datetime,
@@ -115,7 +137,6 @@ def _is_invalidated(s: Setup, candles_since_c2: list, cfg: Config):
 def _render_setup_chart(s: Setup, candles_all: list, cfg: Config,
                         now: datetime) -> bytes | None:
     """Render a chart PNG for a setup. Returns None on any failure."""
-    # C3 forming: first candle after C2's close.
     forming = None
     for c in candles_all:
         if c.open_time > s.c2_close_time:
@@ -136,26 +157,94 @@ def _render_heads_up_chart(hu, forming, candles_all: list,
         return None
 
 
+def _fetch_symbol_bars(symbol: str, cfg: Config, db: Database,
+                       provider, now: datetime,
+                       last_call: list) -> tuple[list, str, str] | None:
+    """Fetch bars for one symbol with caching, pacing, and credit budget.
+
+    Returns (merged_bars, source, source_symbol) or None if the symbol
+    should be skipped (rate-limited or budget exhausted).
+    """
+    today = now.strftime("%Y-%m-%d")
+
+    # --- Credit budget guard -------------------------------------------
+    credits_used = db.get_api_credits(today)
+    if credits_used >= cfg.max_api_credits_per_day:
+        print(f"[credit budget] daily limit {cfg.max_api_credits_per_day} "
+              f"reached ({credits_used} used), skipping fetch for {symbol}")
+        return None
+
+    lookback_start = now - timedelta(days=cfg.lookback_days)
+    cached_min, cached_max = db.get_cached_extent(symbol)
+
+    # --- Backfill (first run or cache gap) -----------------------------
+    # Pagination is fine for this one-time backfill.
+    if cached_min is None or cached_min > lookback_start:
+        fetch_start = lookback_start
+        if cached_max is not None:
+            fetch_start = cached_max  # resume from where cache ends
+        try:
+            _pace(last_call, cfg)
+            result = provider.fetch_bars(symbol, fetch_start, now)
+        except ProviderError as e:
+            if "rate-limited" in str(e) or "429" in str(e):
+                print(f"[rate limit] {symbol}: {e}, skipping this scan")
+                return None
+            raise
+        db.save_bars(symbol, result.bars)
+        db.record_api_credits(today, result.api_calls)
+        all_bars = db.get_cached_bars(symbol, lookback_start, now)
+        return all_bars, result.source, result.source_symbol
+
+    # --- Incremental scan (steady state) -------------------------------
+    # Fetch only the last `incremental_window_days` — exactly 1 API call
+    # per pair — then merge with cached history.
+    fetch_start = now - timedelta(days=cfg.incremental_window_days)
+    try:
+        _pace(last_call, cfg)
+        result = provider.fetch_bars(symbol, fetch_start, now)
+    except ProviderError as e:
+        if "rate-limited" in str(e) or "429" in str(e):
+            print(f"[rate limit] {symbol}: {e}, skipping this scan")
+            return None
+        raise
+    db.save_bars(symbol, result.bars)
+    db.record_api_credits(today, result.api_calls)
+    all_bars = db.get_cached_bars(symbol, lookback_start, now)
+    return all_bars, result.source, result.source_symbol
+
+
 def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
               dry_run: bool = False, now: datetime | None = None,
               symbols: list | None = None, alert: bool = True) -> dict:
-    """One live scan: fetch, detect, save, queue alerts, flush outbox."""
+    """One live scan: fetch (cached), detect, save, queue alerts, flush outbox."""
     now = now or datetime.now(timezone.utc)
     provider = get_provider(provider_name or cfg.provider, cfg)
-    start = now - timedelta(days=cfg.lookback_days)
+    last_call = [0.0]  # mutable container for last API call timestamp
     summary = {"symbols": {}, "new_setups": 0, "heads_ups": 0,
                "invalidations": 0, "stale": [], "errors": {}}
 
-    for symbol in (symbols or cfg.pairs):
+    for batch_index, symbol in enumerate(symbols or cfg.pairs):
+        _batch_pause(batch_index, cfg.api_batch_size, cfg, last_call)
+
         try:
-            result = provider.fetch_bars(symbol, start, now)
+            fetched = _fetch_symbol_bars(symbol, cfg, db, provider, now,
+                                         last_call)
         except ProviderError as e:
             summary["errors"][symbol] = str(e)
             continue
+
+        if fetched is None:
+            # Rate-limited or budget exhausted: skip this symbol,
+            # do not block others or the outbox flush.
+            continue
+
+        bars, source, source_symbol = fetched
+
         (setups, heads_ups, info,
          daily_all, weekly_all) = analyse_symbol(
-            symbol, result.bars, cfg, now,
-            source=result.source, source_symbol=result.source_symbol)
+            symbol, bars, cfg, now,
+            source=source, source_symbol=source_symbol)
         summary["symbols"][symbol] = info
 
         # Stale-data check (only while market is open).
@@ -169,10 +258,10 @@ def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
                 db.enqueue_alert(
                     key, "stale",
                     f"CRT SPOTTER DATA STALE — {symbol}: last bar "
-                    f"{last_bar.isoformat()} ({result.source}). "
+                    f"{last_bar.isoformat()} (cached). "
                     "No prices have been filled in.")
 
-        latest_price = result.bars[-1].close if result.bars else None
+        latest_price = bars[-1].close if bars else None
 
         # --- Process newly-detected setups ---
         for s in setups:
@@ -283,4 +372,12 @@ def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
 
     if alert:
         summary["outbox"] = flush_outbox(db, TelegramSender(dry_run=dry_run))
+
+    # Prune old cached bars so the database does not grow forever.
+    # (Done once per scan, cheap.)
+    try:
+        db.prune_bars(cfg.lookback_days, buffer_days=7)
+    except Exception:  # noqa: BLE001 — pruning must never block alerts
+        pass
+
     return summary

@@ -22,6 +22,7 @@ class FetchResult:
     source_symbol: str
     price_basis: str  # e.g. "mid (bid/ask)", "indicative, no spread"
     notes: list = field(default_factory=list)
+    api_calls: int = 1  # number of HTTP API calls made to fetch these bars
 
 
 class Provider:
