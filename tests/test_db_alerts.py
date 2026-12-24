@@ -74,8 +74,8 @@ class TestDedup(unittest.TestCase):
         s.source = "yahoo"
         text = format_setup_alert(s)
         for needle in ("EURUSD", "Daily", "bullish", "CRH", "CRL", "EQ",
-                       "Sweep extreme", "C2 close", "C3 now", "London",
-                       "Data: live"):
+                       "below the range low", "closed back inside",
+                       "Now (C3)", "London", "Data: live", "Spotter only"):
             self.assertIn(needle, text)
 
 

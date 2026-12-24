@@ -19,7 +19,7 @@ services:
       - key: CRT_SPOTTER_DATABASE
         value: /data/crt_spotter.db
       - key: CRT_SPOTTER_PROVIDER
-        value: yahoo
+        value: twelvedata
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: TELEGRAM_CHAT_ID

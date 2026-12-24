@@ -6,8 +6,8 @@ Per symbol + timeframe, candles are consumed in order with no overlap:
     - inside C1            -> keep waiting, up to max_inside_candles
     - sweeps ONE side by >= max(2 ticks, spread), other side untouched,
       closes strictly back inside -> SETUP (bullish if CRL swept,
-      bearish if CRH swept). Next candle is C3; after C3 closes it
-      becomes the next C1 candidate.
+      bearish if CRH swept). C2 immediately becomes the next C1
+      candidate; the next candle is judged against C2 (chained CRT).
     - anything else (both sides traded beyond, close outside, sweep
       shallower than threshold) -> C1 dropped, that candle becomes
       the next C1 candidate.
@@ -75,25 +75,35 @@ def evaluate_c2(c1: Candle, c2: Candle, cfg: Config):
 
 
 def scan_candles(candles: list[Candle], cfg: Config) -> list[Setup]:
-    """Run the state machine over closed candles (chronological)."""
+    """Run the state machine over closed candles (chronological).
+
+    When a setup fires, C2 immediately becomes the next C1 candidate.
+    The following candle is evaluated against C2 using the same rules,
+    enabling chained CRTs (C3 sweeps C2 -> new setup).
+    """
     setups: list[Setup] = []
     c1: Candle | None = None
     inside_count = 0
-    pending_c3_for: Setup | None = None
+    # Setup awaiting its C3 candle's close time. C2 is already the
+    # pending next C1.
+    awaiting_c3_close: Setup | None = None
+    c2_as_next_c1: Candle | None = None
 
     for candle in candles:
-        if pending_c3_for is not None:
-            # This candle is C3. Record it, then it becomes next C1.
-            pending_c3_for.c3_open = candle.open_time
-            pending_c3_for.c3_close_time = candle.close_time
-            pending_c3_for = None
-            c1 = candle
+        # This candle is C3 of a setup that just fired.
+        if awaiting_c3_close is not None:
+            awaiting_c3_close.c3_close_time = candle.close_time
+            awaiting_c3_close = None
+            c1 = c2_as_next_c1
+            c2_as_next_c1 = None
             inside_count = 0
-            continue
+            # Fall through: evaluate C3 against C2 (the new C1).
+
         if c1 is None:
             c1 = candle
             inside_count = 0
             continue
+
         kind, payload = evaluate_c2(c1, candle, cfg)
         if kind == "inside":
             inside_count += 1
@@ -106,7 +116,8 @@ def scan_candles(candles: list[Candle], cfg: Config) -> list[Setup]:
             # C3 opens when C2 closes, even if C3 has not closed yet.
             payload.c3_open = candle.close_time
             setups.append(payload)
-            pending_c3_for = payload
+            awaiting_c3_close = payload
+            c2_as_next_c1 = candle  # C2 becomes next C1
             c1 = None
             inside_count = 0
             continue
@@ -118,21 +129,31 @@ def scan_candles(candles: list[Candle], cfg: Config) -> list[Setup]:
 
 def current_c1(candles: list[Candle], cfg: Config):
     """Replay the state machine and return the live (c1, inside_count)
-    that the currently-forming candle will be judged against, or
-    (None, 0) if the next candle is a C3 / fresh C1."""
+    that the currently-forming candle will be judged against.
+
+    After a setup fires, C2 is returned as the live range while C3
+    is forming, so heads-up can check whether C3 sweeps C2's range.
+    Returns (None, 0) only if the very next candle is a fresh C1.
+    """
     c1: Candle | None = None
     inside_count = 0
-    pending_c3 = False
+    after_setup = False
+    c2_candle: Candle | None = None
+
     for candle in candles:
-        if pending_c3:
-            pending_c3 = False
-            c1 = candle
+        if after_setup:
+            # This candle is C3 (formed right after C2 closed).
+            # C2 becomes the new C1; evaluate C3 against it.
+            c1 = c2_candle
+            c2_candle = None
+            after_setup = False
             inside_count = 0
-            continue
+
         if c1 is None:
             c1 = candle
             inside_count = 0
             continue
+
         kind, _ = evaluate_c2(c1, candle, cfg)
         if kind == "inside":
             inside_count += 1
@@ -140,14 +161,17 @@ def current_c1(candles: list[Candle], cfg: Config):
                 c1 = candle
                 inside_count = 0
         elif kind == "setup":
-            pending_c3 = True
+            after_setup = True
+            c2_candle = candle
             c1 = None
             inside_count = 0
         else:
             c1 = candle
             inside_count = 0
-    if pending_c3:
-        return None, 0
+
+    if after_setup:
+        # C3 hasn't formed yet; C2 is the live range for heads-up.
+        return c2_candle, 0
     return c1, inside_count
 
 

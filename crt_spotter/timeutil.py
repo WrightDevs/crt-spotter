@@ -62,8 +62,31 @@ def bucket(t: datetime, timeframe: str):
     return daily_bucket(t) if timeframe == "daily" else weekly_bucket(t)
 
 
-def market_open(t: datetime) -> bool:
-    """FX market open Sunday 17:00 NY through Friday 17:00 NY."""
+def market_open(t: datetime, symbol: str | None = None) -> bool:
+    """FX market open Sunday 17:00 NY through Friday 17:00 NY.
+
+    Closed all day on 25 Dec and 1 Jan (NY dates), and from 17:00 NY
+    on 24/31 Dec. Metals (XAUUSD, XAGUSD) close early on 24 Dec at
+    13:45 NY.
+    """
+    local = t.astimezone(NY)
+    md = (local.month, local.day)
+
+    # Full-day holiday closures
+    if md in ((12, 25), (1, 1)):
+        return False
+
+    # Christmas Eve / New Year's Eve early close
+    if md == (12, 24):
+        if symbol in ("XAUUSD", "XAGUSD"):
+            if local.hour > 13 or (local.hour == 13 and local.minute >= 45):
+                return False
+        if local.hour >= 17:
+            return False
+
+    if md == (12, 31) and local.hour >= 17:
+        return False
+
     return daily_bucket(t) is not None
 
 

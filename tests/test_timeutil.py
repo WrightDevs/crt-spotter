@@ -72,5 +72,55 @@ class TestAnchoring(unittest.TestCase):
         self.assertEqual(candles[1].open, 1.05)
 
 
+from crt_spotter.aggregate import aggregate
+from crt_spotter.timeutil import daily_bucket, market_open, weekly_bucket
+from tests.helpers import bar
+
+UTC = timezone.utc
+
+
+class TestMarketOpenHoliday(unittest.TestCase):
+    """market_open() must stay quiet over Christmas/New Year."""
+
+    def test_christmas_day_closed(self):
+        # 25 Dec 2026 12:00 NY
+        t = datetime(2026, 12, 25, 17, 0, tzinfo=UTC)
+        self.assertFalse(market_open(t, "EURUSD"))
+
+    def test_new_years_day_closed(self):
+        # 1 Jan 2027 12:00 NY
+        t = datetime(2027, 1, 1, 17, 0, tzinfo=UTC)
+        self.assertFalse(market_open(t, "EURUSD"))
+
+    def test_christmas_eve_evening_closed(self):
+        # 24 Dec 2026 from 17:00 NY = 22:00 UTC (EST)
+        t = datetime(2026, 12, 24, 22, 0, tzinfo=UTC)
+        self.assertFalse(market_open(t, "EURUSD"))
+
+    def test_christmas_eve_before_evening_open(self):
+        # 24 Dec 2026 12:00 NY = 17:00 UTC (EST)
+        t = datetime(2026, 12, 24, 17, 0, tzinfo=UTC)
+        self.assertTrue(market_open(t, "EURUSD"))
+
+    def test_new_years_eve_evening_closed(self):
+        # 31 Dec 2026 from 17:00 NY = 22:00 UTC (EST)
+        t = datetime(2026, 12, 31, 22, 0, tzinfo=UTC)
+        self.assertFalse(market_open(t, "EURUSD"))
+
+    def test_metals_close_early_christmas_eve(self):
+        # XAUUSD closes 13:45 NY on 24 Dec
+        t_just_before = datetime(2026, 12, 24, 18, 30, tzinfo=UTC)  # 13:30 NY
+        t_at_close = datetime(2026, 12, 24, 18, 45, tzinfo=UTC)     # 13:45 NY
+        t_after = datetime(2026, 12, 24, 19, 0, tzinfo=UTC)         # 14:00 NY
+        self.assertTrue(market_open(t_just_before, "XAUUSD"))
+        self.assertFalse(market_open(t_at_close, "XAUUSD"))
+        self.assertFalse(market_open(t_after, "XAUUSD"))
+
+    def test_fx_still_open_christmas_eve_afternoon(self):
+        # EURUSD stays open until 17:00 NY on 24 Dec
+        t = datetime(2026, 12, 24, 20, 0, tzinfo=UTC)  # 15:00 NY
+        self.assertTrue(market_open(t, "EURUSD"))
+
+
 if __name__ == "__main__":
     unittest.main()

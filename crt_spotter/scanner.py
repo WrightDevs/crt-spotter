@@ -98,7 +98,7 @@ def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
 
         # Stale-data check (only while market is open).
         last_bar = info["last_bar"]
-        stale = (market_open(now) and last_bar is not None and
+        stale = (market_open(now, symbol) and last_bar is not None and
                  now - last_bar > timedelta(minutes=cfg.stale_minutes))
         if stale:
             summary["stale"].append(symbol)

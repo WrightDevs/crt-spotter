@@ -24,8 +24,12 @@ Standard library only (Python 3.10+). No dashboard. SQLite storage.
 - **Inside candles:** if the next candle stays within C1, the same C1
   is kept for up to 5 candles (`max_inside_candles` in config), then
   it expires.
-- No overlapping setups per pair/timeframe: after a setup, C3 is
-  consumed, then C3 becomes the next C1 candidate. After an invalid
+- No overlapping setups per pair/timeframe: after a setup, C2 becomes
+  the next C1 and C3 is judged against it. If C3 sweeps C2's high or
+  low (by at least max(2 ticks, spread), other side untouched, closes
+  back inside C2's range), that is a new chained setup (bearish if
+  C2's high was swept, bullish if C2's low was swept). Chaining repeats
+  as long as each new C3 sweeps its predecessor. After an invalid
   C2 (breakout/double sweep/shallow sweep), that candle becomes the
   next C1 candidate.
 - **Heads-up (optional, `heads_up_enabled`):** C1 swept but C2 still
