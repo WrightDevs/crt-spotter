@@ -74,12 +74,48 @@ class TestScan(unittest.TestCase):
         # high 1.1090 also beyond 1.1080 -> double sweep -> no setup.
         self.assertEqual(setups, [])
 
-    def test_no_overlap_after_setup(self):
-        candles = [C1(),
-                   candle(1, 1.1040, 1.1090, 1.0985, 1.1070),  # setup
-                   candle(2, 1.1070, 1.1120, 1.0980, 1.1080),  # C3, ignored
-                   candle(3, 1.1080, 1.1090, 1.1000, 1.1050)]
-        setups = scan_candles(candles, cfg())
+    def test_chained_c3_sweeps_c2_high_bearish(self):
+        # C1 -> C2 bullish setup; C3 sweeps C2's high, closes inside -> bearish chain
+        c2 = candle(1, 1.1060, 1.1090, 1.0985, 1.1070)
+        c3 = candle(2, 1.1070, 1.1118, 1.1010, 1.1030)
+        setups = scan_candles([C1(), c2, c3], cfg())
+        self.assertEqual(len(setups), 2)
+        self.assertEqual(setups[0].direction, "bullish")
+        self.assertEqual(setups[1].direction, "bearish")
+        # Chained setup's C1 is C2: CRH/CRL equal C2's high/low
+        self.assertEqual(setups[1].crh, c2.high)
+        self.assertEqual(setups[1].crl, c2.low)
+        self.assertEqual(setups[1].c1_open, c2.open_time)
+        # First setup's C3 open is C2's close time
+        self.assertEqual(setups[0].c3_open, c2.close_time)
+
+    def test_chained_c3_sweeps_c2_low_bullish(self):
+        # C1 -> C2 bearish setup; C3 sweeps C2's low, closes inside -> bullish chain
+        c2 = candle(1, 1.1060, 1.1118, 1.1010, 1.1030)
+        c3 = candle(2, 1.1030, 1.1050, 1.0985, 1.1040)
+        setups = scan_candles([C1(), c2, c3], cfg())
+        self.assertEqual(len(setups), 2)
+        self.assertEqual(setups[0].direction, "bearish")
+        self.assertEqual(setups[1].direction, "bullish")
+        self.assertEqual(setups[1].crh, c2.high)
+        self.assertEqual(setups[1].crl, c2.low)
+
+    def test_c3_inside_c2_stays_range_then_confirms(self):
+        # C3 inside C2 -> no setup yet, C2 stays range.
+        # C4 sweeps C2's low, with one inside candle (C3).
+        c2 = candle(1, 1.1040, 1.1090, 1.0985, 1.1070)
+        c3 = candle(2, 1.1070, 1.1080, 1.1020, 1.1050)   # inside C2
+        c4 = candle(3, 1.1050, 1.1080, 1.0980, 1.1060)   # sweeps C2 CRL, closes inside
+        setups = scan_candles([C1(), c2, c3, c4], cfg())
+        self.assertEqual(len(setups), 2)
+        self.assertEqual(setups[1].direction, "bullish")
+        self.assertEqual(setups[1].inside_candles, 1)
+
+    def test_c3_closes_outside_c2_no_chain(self):
+        # C3 sweeps C2's high but closes outside C2 -> invalid, no chained setup
+        c2 = candle(1, 1.1040, 1.1090, 1.0985, 1.1070)
+        c3 = candle(2, 1.1070, 1.1120, 1.1015, 1.1119)   # sweeps C2 high, closes outside
+        setups = scan_candles([C1(), c2, c3], cfg())
         self.assertEqual(len(setups), 1)
 
     def test_weekly_timeframe(self):
