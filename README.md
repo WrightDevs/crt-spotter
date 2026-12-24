@@ -118,6 +118,52 @@ Edit `config.json` to tune: `max_api_credits_per_day`, `api_pace_seconds`,
 `api_batch_size`, `api_batch_pause_seconds`, `incremental_window_days`,
 `api_sleep_enabled` (set `false` to disable pacing, e.g. in tests).
 
+## Provider failover and circuit breaker
+
+To avoid going silent when the primary provider stops (rate limit,
+daily cap, outage, bad key), the tool uses a provider chain:
+
+- **`provider_chain`** in `config.json` (default `["twelvedata", "yahoo"]`).
+  Per symbol, per scan, providers are tried in order until one returns
+  usable bars (no error, last bar not stale). A single-provider setting
+  still works as a one-element chain.
+- **Circuit breaker:** when a provider returns a rate-limit error
+  (HTTP 429 or provider error payload), its circuit is opened:
+  - Minute-limit / rate-limit → 70-second cooldown
+  - Daily budget exhausted → until UTC midnight
+  - Other errors (timeout, 5xx, auth) → 10 minutes, doubling on
+    repeated failures up to 1 hour
+  While a circuit is open, the provider is skipped. After cooldown it
+  goes half-open: the next scan tries it again; success closes the
+  circuit, failure reopens with the longer cooldown. Circuit state is
+  persisted in SQLite so a restart does not hammer a rate-limited
+  provider.
+- **Honest labelling:** every alert keeps its existing
+  "Data: live/stale (provider, symbol)" line. When a fallback provider
+  was used, it says so, e.g.
+  `Data: live (yahoo, EURUSD/USD — fallback)`.
+- **Fall-back / recovery notices:** one Telegram notice is sent when
+  the bot falls back from the primary
+  (`CRT SPOTTER — Twelve Data unavailable (<reason>), running on Yahoo
+  fallback`) and one when it recovers
+  (`CRT SPOTTER — Twelve Data back online`). Both are deduped in the
+  outbox: at most one of each per outage.
+- **No duplicates across providers:** setup dedup keys are based on
+  symbol/timeframe/candle open times, not prices, so the same setup
+  spotted via fallback after being alerted via primary (or vice versa)
+  alerts only once. Heads-up dedup works the same way.
+- **Cached bars record their provider:** fallback bars never silently
+  overwrite primary-provider history for the same timestamp; primary
+  data is always preferred when both exist.
+- **Credit limits still apply:** failover is a safety net, not a
+  licence to burn credits. Twelve Data pacing stays within 8/minute,
+  and the daily budget guard remains in force. When the budget trips,
+  that counts as primary-unavailable and the chain falls back instead
+  of pausing scans entirely.
+- **All providers fail:** if every provider fails for a symbol, that
+  symbol is skipped and the existing stale-data alert logic applies.
+  Other symbols and the outbox flush are unaffected.
+
 ## Setup
 
 Requires Python 3.10+ (uses `zoneinfo`). No pip installs.

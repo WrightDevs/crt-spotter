@@ -17,7 +17,8 @@ def _fmt(symbol: str, value: float) -> str:
     return f"{value:.5f}"
 
 
-def format_setup_alert(s: Setup, current_price: float | None = None) -> str:
+def format_setup_alert(s: Setup, current_price: float | None = None,
+                       is_fallback: bool = False) -> str:
     price = current_price if current_price is not None else s.c2_close
     side = "above EQ (premium)" if price > s.eq else \
         "below EQ (discount)" if price < s.eq else "at EQ"
@@ -35,7 +36,7 @@ def format_setup_alert(s: Setup, current_price: float | None = None) -> str:
         f"({s.sweep_depth_pct:.1f}% of range), then closed back inside at "
         f"{_fmt(s.symbol, s.c2_close)}.",
         f"Now (C3): {_fmt(s.symbol, price)} — {price_vs_eq}.",
-    ] + _alert_tail(s))
+    ] + _alert_tail(s, is_fallback=is_fallback))
 
 
 def format_invalidation(s: Setup, re_sweep_price: float) -> str:
@@ -97,7 +98,7 @@ def caption_heads_up(h: HeadsUp) -> str:
     )
 
 
-def _alert_tail(s: Setup) -> list[str]:
+def _alert_tail(s: Setup, is_fallback: bool = False) -> list[str]:
     lines = []
     if s.tags:
         lines.append(
@@ -109,9 +110,13 @@ def _alert_tail(s: Setup) -> list[str]:
         lines.append(f"C3 open: {fmt_both(s.c3_open)}")
     if s.c3_close_time:
         lines.append(f"C3 close: {fmt_both(s.c3_close_time)}")
-    lines.append(f"Data: {s.data_status} ({s.source}"
-                 + (f", {s.source_symbol}" if s.source_symbol
-                    and s.source_symbol != s.symbol else "") + ")")
+    source_line = f"Data: {s.data_status} ({s.source}"
+    if s.source_symbol and s.source_symbol != s.symbol:
+        source_line += f", {s.source_symbol}"
+    if is_fallback:
+        source_line += " — fallback"
+    source_line += ")"
+    lines.append(source_line)
     lines.append("Spotter only — your analysis, your entry.")
     return lines
 
@@ -281,3 +286,22 @@ def caption_setup_from_row(row: sqlite3.Row) -> str:
     if len(short) > 900:
         short = short[:900] + "..."
     return short
+
+
+def format_fallback_notice(primary: str, fallback: str,
+                           reason: str) -> str:
+    """Notice when the bot falls back from primary to a fallback provider."""
+    return "\n".join([
+        f"🔴 CRT SPOTTER — {primary} unavailable ({reason})",
+        f"Running on {fallback} fallback.",
+        "Spotter only — your analysis, your entry.",
+    ])
+
+
+def format_recovery_notice(primary: str) -> str:
+    """Notice when the bot recovers back to the primary provider."""
+    return "\n".join([
+        f"🟢 CRT SPOTTER — {primary} back online.",
+        "Resuming primary provider.",
+        "Spotter only — your analysis, your entry.",
+    ])

@@ -76,15 +76,18 @@ class TestBarCache(unittest.TestCase):
         self.assertEqual(deleted, 3)  # 3 old bars deleted
 
     def test_upsert_does_not_duplicate(self):
+        """INSERT OR IGNORE: first write wins, fallback doesn't overwrite primary."""
         symbol = "AUDUSD"
         t = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)
-        b1 = Bar(symbol, t, 1.1, 1.11, 1.09, 1.10, source_symbol="AUD/USD")
-        b2 = Bar(symbol, t, 1.15, 1.16, 1.14, 1.15, source_symbol="AUD/USD")
-        self.db.save_bars(symbol, [b1])
-        self.db.save_bars(symbol, [b2])  # upsert: replace
+        b_primary = Bar(symbol, t, 1.1, 1.11, 1.09, 1.10,
+                        source_symbol="EUR/USD")  # primary data
+        b_fallback = Bar(symbol, t, 1.15, 1.16, 1.14, 1.15,
+                         source_symbol="AUD/USD")  # fallback data
+        self.db.save_bars(symbol, [b_primary])
+        self.db.save_bars(symbol, [b_fallback])  # ignored: primary already exists
         fetched = self.db.get_cached_bars(symbol, t, t + timedelta(days=1))
         self.assertEqual(len(fetched), 1)
-        self.assertEqual(fetched[0].open, 1.15)
+        self.assertEqual(fetched[0].open, 1.1)  # primary preserved
 
 
 class TestCreditTracking(unittest.TestCase):

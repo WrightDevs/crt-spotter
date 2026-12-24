@@ -60,6 +60,14 @@ CREATE TABLE IF NOT EXISTS api_credits (
     credits_used INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (utc_date)
 );
+CREATE TABLE IF NOT EXISTS provider_circuits (
+    provider TEXT PRIMARY KEY,
+    state TEXT NOT NULL DEFAULT 'closed',
+    cooldown_until TEXT NOT NULL,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    last_failure_reason TEXT,
+    last_failure_at TEXT
+);
 """
 
 
@@ -213,20 +221,26 @@ class Database:
 
     # -- cached bars ------------------------------------------------------
     def save_bars(self, symbol: str, bars: list) -> int:
-        """Upsert intraday bars into the cache. Returns rows written."""
+        """Upsert intraday bars into the cache. Returns rows written.
+
+        Uses INSERT OR IGNORE so that fallback-provider bars never
+        overwrite primary-provider data for the same timestamp.
+        Primary data is always preferred when both exist.
+        """
         self._ensure_bars_columns()
         now = _now()
         rows = 0
         for b in bars:
-            self.conn.execute(
-                """INSERT OR REPLACE INTO bars
+            cur = self.conn.execute(
+                """INSERT OR IGNORE INTO bars
                    (symbol, open_time, open, high, low, close, spread,
                     source, source_symbol, interval_minutes, updated_at)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (symbol, b.open_time.isoformat(), b.open, b.high, b.low,
                  b.close, b.spread, b.source_symbol, b.source_symbol,
                  b.interval_minutes, now))
-            rows += 1
+            if cur.rowcount > 0:
+                rows += 1
         self.conn.commit()
         return rows
 
@@ -302,3 +316,93 @@ class Database:
             "SELECT credits_used FROM api_credits WHERE utc_date = ?",
             (utc_date,)).fetchone()
         return row["credits_used"] if row else 0
+
+    # -- Provider circuit breaker ----------------------------------------
+    def get_circuit(self, provider: str) -> dict | None:
+        """Return circuit state for a provider, or None if none exists."""
+        self._ensure_circuits_columns()
+        row = self.conn.execute(
+            "SELECT * FROM provider_circuits WHERE provider = ?",
+            (provider,)).fetchone()
+        if row is None:
+            return None
+        return {
+            "provider": row["provider"],
+            "state": row["state"],
+            "cooldown_until": row["cooldown_until"],
+            "failure_count": row["failure_count"],
+            "last_failure_reason": row["last_failure_reason"],
+            "last_failure_at": row["last_failure_at"],
+        }
+
+    def _ensure_circuits_columns(self):
+        """Create provider_circuits table if missing (idempotent)."""
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS provider_circuits ("
+            "provider TEXT PRIMARY KEY,"
+            " state TEXT NOT NULL DEFAULT 'closed',"
+            " cooldown_until TEXT NOT NULL,"
+            " failure_count INTEGER NOT NULL DEFAULT 0,"
+            " last_failure_reason TEXT,"
+            " last_failure_at TEXT)")
+        self.conn.commit()
+
+    def is_circuit_open(self, provider: str, now: datetime) -> bool:
+        """Return True if the provider's circuit is open (cooldown active)."""
+        circuit = self.get_circuit(provider)
+        if circuit is None:
+            return False
+        if circuit["state"] == "closed":
+            return False
+        cooldown = datetime.fromisoformat(circuit["cooldown_until"])
+        if cooldown.tzinfo is None:
+            cooldown = cooldown.replace(tzinfo=timezone.utc)
+        if now >= cooldown:
+            # Cooldown expired: move to half_open for next attempt
+            self.conn.execute(
+                "UPDATE provider_circuits SET state='half_open' "
+                "WHERE provider = ?", (provider,))
+            self.conn.commit()
+            return False
+        return True
+
+    def record_failure(self, provider: str, reason: str,
+                       cooldown_seconds: int, now: datetime,
+                       max_cooldown_seconds: int = 3600):
+        """Record a failure and open/reopen the circuit with cooldown."""
+        self._ensure_circuits_columns()
+        circuit = self.get_circuit(provider)
+        if circuit is None:
+            failure_count = 1
+        else:
+            failure_count = circuit["failure_count"] + 1
+        # Exponential backoff, capped at max_cooldown_seconds
+        cooldown = min(cooldown_seconds * (2 ** (failure_count - 1)),
+                       max_cooldown_seconds)
+        cooldown_until = (now + timedelta(seconds=cooldown)).isoformat()
+        self.conn.execute(
+            """INSERT INTO provider_circuits
+               (provider, state, cooldown_until, failure_count,
+                last_failure_reason, last_failure_at)
+               VALUES (?, 'open', ?, ?, ?, ?)
+               ON CONFLICT(provider) DO UPDATE SET
+               state='open', cooldown_until=excluded.cooldown_until,
+               failure_count=excluded.failure_count,
+               last_failure_reason=excluded.last_failure_reason,
+               last_failure_at=excluded.last_failure_at""",
+            (provider, cooldown_until, failure_count, reason,
+             now.isoformat()))
+        self.conn.commit()
+
+    def close_circuit(self, provider: str, now: datetime):
+        """Close the circuit (provider succeeded)."""
+        self._ensure_circuits_columns()
+        self.conn.execute(
+            """INSERT INTO provider_circuits
+               (provider, state, cooldown_until, failure_count)
+               VALUES (?, 'closed', ?, 0)
+               ON CONFLICT(provider) DO UPDATE SET
+               state='closed', cooldown_until=excluded.cooldown_until,
+               failure_count=0""",
+            (provider, now.isoformat()))
+        self.conn.commit()

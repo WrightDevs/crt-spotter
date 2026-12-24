@@ -15,6 +15,8 @@ DEFAULT_PAIRS = [
 class Config:
     pairs: list = field(default_factory=lambda: list(DEFAULT_PAIRS))
     provider: str = "yahoo"
+    provider_chain: list = field(
+        default_factory=lambda: ["twelvedata", "yahoo"])
     heads_up_enabled: bool = True
     max_inside_candles: int = 5
     stale_minutes: int = 45
@@ -75,8 +77,17 @@ def load_config(path: str | Path | None = None) -> Config:
         for key, value in data.items():
             if hasattr(cfg, key):
                 setattr(cfg, key, value)
+    # Backwards compatibility: if only provider (string) is set but not
+    # provider_chain, wrap it as a single-element chain.
+    if "provider_chain" not in (data if path.exists() else {}):
+        cfg.provider_chain = [cfg.provider]
     if os.environ.get("CRT_SPOTTER_PROVIDER"):
         cfg.provider = os.environ["CRT_SPOTTER_PROVIDER"]
+        cfg.provider_chain = [cfg.provider]
+    if os.environ.get("CRT_SPOTTER_PROVIDER_CHAIN"):
+        cfg.provider_chain = [
+            p.strip() for p in os.environ["CRT_SPOTTER_PROVIDER_CHAIN"].split(",")
+        ]
     if os.environ.get("CRT_SPOTTER_DATABASE"):
         cfg.database = os.environ["CRT_SPOTTER_DATABASE"]
     return cfg
