@@ -166,11 +166,14 @@ def render_chart(
     if hasattr(signal, "sweep_extreme"):
         sweep_x = len(draw) - 1  # right-most drawn candle
         y_range = max(c.high for c in draw) - min(c.low for c in draw)
-        offset = y_range * 0.35 if y_range else 0.01
+        # Label inside the axes, offset from the sweep tip so it
+        # never collides with the title.
+        bearish = signal.direction == "bearish"
         ax.annotate(
             f"sweep {_fmt_price(symbol, signal.sweep_extreme)}",
             xy=(sweep_x, signal.sweep_extreme),
-            xytext=(sweep_x - 2.2, signal.sweep_extreme + offset),
+            xytext=(-110, -42 if bearish else 30),
+            textcoords="offset points",
             arrowprops=dict(arrowstyle="->", color="white", lw=1.6),
             color="white", fontsize=12, fontweight="bold",
             ha="right",
