@@ -546,3 +546,18 @@ def test_pairs_buttons_all_on_for_new_user(tmp_path):
     assert "— EURUSD" in btns
     assert sum(b.startswith("✓") for b in btns) == len(cfg.pairs) - 1
     db.close()
+
+
+def test_dashboard_metrics_and_auth(tmp_path):
+    from crt_spotter.dashboard import collect_metrics, make_handler
+    from crt_spotter.db import Database
+    from crt_spotter.users import upsert_user
+    db = Database(tmp_path / "t.db")
+    upsert_user(db, "1", username="a")
+    upsert_user(db, "2", username="b")
+    db.close()
+    m = collect_metrics(str(tmp_path / "t.db"))
+    assert m["users"]["total"] == 2
+    assert m["users"]["active"] == 2
+    assert m["users"]["new_7d"] == 2
+    assert "setups" in m and "platform" in m

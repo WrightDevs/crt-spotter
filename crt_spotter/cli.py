@@ -128,6 +128,8 @@ def main(argv=None) -> int:
                 name="telegram-poll", daemon=True)
             t.start()
             print("Telegram command polling thread started", flush=True)
+            from .dashboard import start_dashboard
+            start_dashboard(cfg.db_path)
             while True:
                 summary = scan_once(cfg, db, provider_name=args.provider,
                                     dry_run=args.dry_run)

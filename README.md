@@ -332,3 +332,21 @@ between runs and alerts could repeat; free web services spin down.
    survives restarts and deploys.
 5. Check the worker logs for the first scan summary, and confirm a
    Telegram alert/test arrives before relying on it.
+
+## Metrics dashboard
+
+Set `DASHBOARD_TOKEN` (a long random string) in the environment and the
+worker starts an admin dashboard thread reading the same SQLite DB:
+user totals/growth, plans, live setups, alerts sent, pair popularity,
+API credits and provider health. JSON at `/api/metrics`
+(`Authorization: Bearer <token>`), HTML at `/?token=<token>`,
+liveness at `/healthz`.
+
+Important: a Render *Background Worker* has no public URL, so the
+dashboard is only reachable if the service runs as a Render *Web
+Service* (same start command; it binds `$PORT`). Migrating means
+creating a Web Service from this repo with a persistent disk and the
+same env vars, then stopping the old worker — do not run both against
+different disks, or users/alerts state will split. Existing users on
+the old disk will need to /start again unless the DB file is copied
+across.
