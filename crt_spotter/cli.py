@@ -121,6 +121,13 @@ def main(argv=None) -> int:
             print(json.dumps(summary, default=str, indent=2))
             return 0
         if args.command == "loop":
+            import threading
+            from .bot_commands import poll_loop
+            t = threading.Thread(
+                target=poll_loop, args=(cfg.db_path, cfg),
+                name="telegram-poll", daemon=True)
+            t.start()
+            print("Telegram command polling thread started", flush=True)
             while True:
                 summary = scan_once(cfg, db, provider_name=args.provider,
                                     dry_run=args.dry_run)

@@ -510,3 +510,31 @@ class TestPaymentProviderProtocol(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_pairs_shows_all_on_for_new_user(tmp_path):
+    """Regression: /pairs showed every pair off for a new user even
+    though effective pairs default to all entitled pairs."""
+    from crt_spotter.bot_commands import handle_update
+    from crt_spotter.config import load_config
+    from crt_spotter.db import Database
+    cfg = load_config("config.json")
+    db = Database(tmp_path / "t.db")
+    sent = []
+    class FakeBot:
+        def send_message(self, chat_id, text, **kw):
+            sent.append(text)
+    def upd(text):
+        return {"update_id": 1, "message": {"chat": {"id": 42},
+                "from": {"username": "u", "first_name": "U"}, "text": text}}
+    handle_update(upd("/start"), db, cfg, FakeBot())
+    handle_update(upd("/pairs"), db, cfg, FakeBot())
+    pairs_msg = sent[-1]
+    assert "⭕" not in pairs_msg, pairs_msg
+    assert pairs_msg.count("✅") == len(cfg.pairs)
+    # Toggling one off removes exactly that pair.
+    handle_update(upd("EURUSD"), db, cfg, FakeBot())
+    handle_update(upd("/pairs"), db, cfg, FakeBot())
+    assert "⭕ EURUSD" in sent[-1]
+    assert sent[-1].count("✅") == len(cfg.pairs) - 1
+    db.close()

@@ -514,10 +514,8 @@ def scan_once(cfg: Config, db: Database, provider_name: str | None = None,
     except Exception:  # noqa: BLE001
         pass
 
-    # Poll Telegram for bot commands (short timeout, non-blocking).
-    try:
-        poll_updates(db, cfg, None)  # bot passed lazily inside
-    except Exception:  # noqa: BLE001
-        pass
+    # Bot commands are handled by the poll_loop thread (see cli loop),
+    # not here: polling once per scan made replies lag up to the full
+    # scan interval.
 
     return summary

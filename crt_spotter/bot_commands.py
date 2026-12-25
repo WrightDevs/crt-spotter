@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import traceback
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -20,7 +21,7 @@ from .config import Config
 from .db import Database
 from .users import (
     entitlements_for, effective_pairs_for_user, get_user, grant_plan,
-    get_user_pairs, list_users, seed_owner, set_user_status,
+    effective_pairs_for_user, get_user_pairs, list_users, seed_owner, set_user_status,
     toggle_user_pair, upsert_user,
 )
 
@@ -218,7 +219,7 @@ def _handle_update_impl(update: dict, db: Database, cfg: Config,
             return
         ent = entitlements_for(user, cfg)
         entitled = set(ent["pairs"])
-        current = set(get_user_pairs(db, chat_id))
+        current = set(effective_pairs_for_user(db, user, cfg))
         # Build inline keyboard as text lines since inline_keyboard
         # markup via urllib is more complex; use simple text list.
         lines = ["Choose pairs to monitor (reply with pair symbol to toggle):\n"]
@@ -242,7 +243,7 @@ def _handle_update_impl(update: dict, db: Database, cfg: Config,
             bot.send_message(chat_id,
                 f"{pair} is not in your plan ({user.plan}).")
             return
-        current = set(get_user_pairs(db, chat_id))
+        current = set(effective_pairs_for_user(db, user, cfg))
         enable = pair not in current
         toggle_user_pair(db, chat_id, pair, enable)
         action = "added" if enable else "removed"
@@ -299,6 +300,38 @@ def save_update_offset(db: Database, offset: int) -> None:
     db.set_state("tg_update_offset", str(offset))
 
 
+def poll_loop(db_path, cfg: Config, stop_event=None) -> None:
+    """Long-poll Telegram commands continuously in its own thread.
+
+    Uses its own Database connection so command replies are never
+    blocked by the scan loop or its sleep interval.
+    """
+    import time as _time
+    db = Database(db_path)
+    try:
+        while stop_event is None or not stop_event.is_set():
+            try:
+                token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+                if not token:
+                    _time.sleep(30)
+                    continue
+                bot = TelegramBot(token)
+                offset = get_update_offset(db)
+                resp = bot.get_updates(offset=offset, timeout=25)
+                for upd in resp.get("result", []):
+                    try:
+                        handle_update(upd, db, cfg, bot)
+                    except Exception:
+                        traceback.print_exc()
+                        continue
+                    save_update_offset(db, upd.get("update_id", 0) + 1)
+            except Exception:
+                traceback.print_exc()
+                _time.sleep(5)
+    finally:
+        db.close()
+
+
 def poll_updates(db: Database, cfg: Config,
                  bot: TelegramBot | None = None) -> None:
     """Poll Telegram getUpdates once and handle any updates.
@@ -319,6 +352,10 @@ def poll_updates(db: Database, cfg: Config,
         return
     updates = resp.get("result", [])
     for upd in updates:
-        handle_update(upd, db, cfg, bot)
+        try:
+            handle_update(upd, db, cfg, bot)
+        except Exception:
+            traceback.print_exc()
+            continue  # offset not advanced: update will be retried
         uid = upd.get("update_id", 0)
         save_update_offset(db, uid + 1)
