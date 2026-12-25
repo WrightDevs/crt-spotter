@@ -537,12 +537,12 @@ def test_pairs_buttons_all_on_for_new_user(tmp_path):
     handle_update(upd("/start"), db, cfg, FakeBot())
     handle_update(upd("/pairs"), db, cfg, FakeBot())
     btns = buttons(sent[-1][1])
-    assert sum(b.startswith("✅") for b in btns) == len(cfg.pairs), btns
+    assert sum(b.startswith("✓") for b in btns) == len(cfg.pairs), btns
     # Tap EURUSD button off via callback.
     cb = {"update_id": 2, "callback_query": {"id": "x", "data": "pair:EURUSD",
           "message": {"message_id": 9, "chat": {"id": 42}}}}
     handle_update(cb, db, cfg, FakeBot())
     btns = buttons(sent[-1][1])
-    assert "⬜ EURUSD" in btns
-    assert sum(b.startswith("✅") for b in btns) == len(cfg.pairs) - 1
+    assert "— EURUSD" in btns
+    assert sum(b.startswith("✓") for b in btns) == len(cfg.pairs) - 1
     db.close()

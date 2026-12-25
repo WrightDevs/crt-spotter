@@ -41,21 +41,21 @@ HELP = (
     "midpoint is EQ.\n"
     "<b>C2</b> — sweeps one side, closes back inside. That's the setup.\n"
     "<b>C3</b> — next candle. Your analysis, your entry.\n\n"
-    "🟢 Bullish (low swept) · 🔴 Bearish (high swept)\n"
-    "🟡 Forming — C2 still open, not confirmed\n"
-    "⚪ Invalidated — C3 re-swept the level, setup dead\n\n"
+    "▲ Bullish (low swept) · ▼ Bearish (high swept)\n"
+    "Forming — C2 still open, not confirmed\n"
+    "Invalidated — C3 re-swept the level, setup dead\n\n"
     "<i>No signals, stops or targets. Spotter only.</i>"
 )
 NOT_REGISTERED = "Send /start first."
-UNKNOWN = "Didn't catch that. Use the menu below. 👇"
+UNKNOWN = "Didn't catch that. Use the menu below."
 
 
 def _menu_keyboard() -> dict:
     return {"inline_keyboard": [
-        [{"text": "📊 Instruments", "callback_data": "menu:pairs"},
-         {"text": "⚙️ Status", "callback_data": "menu:status"}],
-        [{"text": "❓ How it works", "callback_data": "menu:help"},
-         {"text": "⏸ Pause", "callback_data": "menu:stop"}],
+        [{"text": "Instruments", "callback_data": "menu:pairs"},
+         {"text": "Status", "callback_data": "menu:status"}],
+        [{"text": "How it works", "callback_data": "menu:help"},
+         {"text": "Pause alerts", "callback_data": "menu:stop"}],
     ]}
 
 
@@ -64,7 +64,7 @@ def _pairs_keyboard(db, user, cfg) -> dict:
     current = set(effective_pairs_for_user(db, user, cfg))
     rows, row = [], []
     for p in sorted(ent["pairs"]):
-        mark = "✅" if p in current else "⬜"
+        mark = "✓" if p in current else "—"
         row.append({"text": f"{mark} {p}", "callback_data": f"pair:{p}"})
         if len(row) == 3:
             rows.append(row); row = []
@@ -130,6 +130,21 @@ class TelegramBot:
             self._call("answerCallbackQuery", payload, timeout=10)
         except Exception:
             pass
+
+    def send_photo(self, chat_id: str, photo_bytes: bytes,
+                   caption: str) -> bool:
+        from .alerts import _multipart_form_data
+        body, ctype = _multipart_form_data(
+            {"chat_id": chat_id, "caption": caption},
+            {"photo": ("chart.png", photo_bytes, "image/png")})
+        req = urllib.request.Request(
+            f"{self.base}/sendPhoto", data=body,
+            headers={"Content-Type": ctype})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return bool(json.loads(resp.read()).get("ok"))
+        except Exception:
+            return False
 
     def setup_profile(self) -> None:
         """Register the / command menu + descriptions. Idempotent;
@@ -221,7 +236,7 @@ def _handle_callback(cb: dict, db, cfg, bot) -> None:
     elif data == "menu:stop":
         set_user_status(db, chat_id, "stopped")
         bot.send_message(chat_id,
-                         "⏸ Alerts paused. Send /start to resume.")
+                         "Alerts paused. Send /start to resume.")
 
 
 def _handle_message(update: dict, db, cfg, bot) -> None:
@@ -257,7 +272,7 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
     if command == "/stop":
         if set_user_status(db, chat_id, "stopped"):
             bot.send_message(chat_id,
-                             "⏸ Alerts paused. Send /start to resume.")
+                             "Alerts paused. Send /start to resume.")
         else:
             bot.send_message(chat_id, NOT_REGISTERED)
         return
@@ -296,7 +311,7 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
             bot.send_message(chat_id, "Usage: /grant &lt;chat_id&gt; &lt;plan&gt;")
         elif grant_plan(db, parts[1], parts[2].lower()):
             bot.send_message(chat_id,
-                             f"✅ {parts[1]} → {parts[2].lower()}")
+                             f"{parts[1]} → {parts[2].lower()}")
         else:
             bot.send_message(chat_id, "Couldn't grant that plan.")
         return
@@ -315,7 +330,7 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
             return
         enable = pair not in set(effective_pairs_for_user(db, user, cfg))
         toggle_user_pair(db, chat_id, pair, enable)
-        bot.send_message(chat_id, f"{'✅' if enable else '⬜'} {pair} "
+        bot.send_message(chat_id, f"{pair} "
                                   f"{'on' if enable else 'off'}.",
                          _pairs_keyboard(db, user, cfg))
         return
@@ -324,23 +339,27 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
 
 
 def _send_test_alert(db, cfg, bot, chat_id: str) -> None:
-    """Owner-only /test: send the most recent stored setup, labelled
-    TEST, exactly as users would receive it."""
-    rows = db.list_setups(1)
-    if not rows:
-        bot.send_message(chat_id, "No setups stored yet to test with.")
+    """Owner-only /test: resend the most recent alert (chart image +
+    text) exactly as users received it, labelled TEST."""
+    row = db.conn.execute(
+        "SELECT message, chart_blob FROM alerts_outbox "
+        "WHERE chart_blob IS NOT NULL ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        row = db.conn.execute(
+            "SELECT message, chart_blob FROM alerts_outbox "
+            "ORDER BY rowid DESC LIMIT 1").fetchone()
+    if row is None:
+        bot.send_message(chat_id, "No alerts stored yet to test with.")
         return
-    r = rows[0]
-    arrow = "🟢" if r["direction"] == "bullish" else "🔴"
-    bot.send_message(chat_id, "\n".join([
-        "🧪 <b>TEST — sample alert</b>",
-        f"{arrow} <b>{r['symbol']} · {r['timeframe'].capitalize()} · "
-        f"{r['direction'].capitalize()} CRT</b>",
-        f"CRH <b>{r['crh']}</b> · EQ <b>{r['eq']}</b> · CRL <b>{r['crl']}</b>",
-        f"Sweep {r['sweep_extreme']} ({r['sweep_depth_pct']:.1f}% of range) "
-        f"→ C2 closed {r['c2_close']}",
-        "<i>Spotter only — your analysis, your entry.</i>",
-    ]))
+    message = "<b>TEST</b>\n" + row["message"]
+    if row["chart_blob"]:
+        caption = "\n".join(
+            l for l in row["message"].split("\n")[:2])
+        import re
+        caption = re.sub(r"</?b>", "", caption)
+        bot.send_photo(chat_id, row["chart_blob"], "TEST\n" + caption)
+    bot.send_message(chat_id, message)
 
 
 def get_update_offset(db: Database) -> int:

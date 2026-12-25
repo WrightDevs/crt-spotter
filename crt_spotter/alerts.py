@@ -21,7 +21,7 @@ def _fmt(symbol: str, value: float) -> str:
 
 
 def _dir(s) -> str:
-    return "🟢" if s.direction == "bullish" else "🔴"
+    return "▲" if s.direction == "bullish" else "▼"
 
 
 def format_setup_alert(s: Setup, current_price: float | None = None,
@@ -47,7 +47,7 @@ def format_invalidation(s: Setup, re_sweep_price: float) -> str:
     level = s.crh if s.direction == "bearish" else s.crl
     name = "CRH" if s.direction == "bearish" else "CRL"
     return "\n".join([
-        f"⚪ <b>{s.symbol} · {s.timeframe.capitalize()} · "
+        f"<b>{s.symbol} · {s.timeframe.capitalize()} · "
         f"{s.direction.capitalize()} CRT invalidated</b>",
         f"C3 re-swept {name} {_fmt(s.symbol, level)} "
         f"(traded {_fmt(s.symbol, re_sweep_price)}). Setup dead.",
@@ -56,7 +56,7 @@ def format_invalidation(s: Setup, re_sweep_price: float) -> str:
 
 def format_heads_up(h: HeadsUp) -> str:
     lines = [
-        f"🟡 <b>{h.symbol} · {h.timeframe.capitalize()} · "
+        f"<b>{h.symbol} · {h.timeframe.capitalize()} · "
         f"{h.direction.capitalize()} CRT forming</b>",
         f"CRH <b>{_fmt(h.symbol, h.crh)}</b> · EQ <b>{_fmt(h.symbol, h.eq)}</b> · "
         f"CRL <b>{_fmt(h.symbol, h.crl)}</b>",
@@ -83,7 +83,7 @@ def caption_setup(s: Setup, current_price: float | None = None) -> str:
 
 def caption_heads_up(h: HeadsUp) -> str:
     return (
-        f"🟡 {h.symbol} · {h.timeframe.capitalize()} · {h.direction} forming\n"
+        f"{h.symbol} · {h.timeframe.capitalize()} · {h.direction} forming\n"
         f"CRH {_fmt(h.symbol, h.crh)} · EQ {_fmt(h.symbol, h.eq)} · "
         f"CRL {_fmt(h.symbol, h.crl)}\n"
         f"Swept {_fmt(h.symbol, h.sweep_extreme)} — C2 still open"
@@ -110,7 +110,7 @@ def _alert_tail(s: Setup, is_fallback: bool = False) -> list[str]:
     if is_fallback or s.data_status != "live":
         src = s.source + (f", {s.source_symbol}" if s.source_symbol
                           and s.source_symbol != s.symbol else "")
-        lines.append(f"⚠️ Data {s.data_status} ({src}"
+        lines.append(f"Data {s.data_status} ({src}"
                      + (" — fallback" if is_fallback else "") + ")")
     lines.append("<i>Spotter only — your analysis, your entry.</i>")
     return lines
@@ -371,10 +371,10 @@ def caption_setup_from_row(row: sqlite3.Row) -> str:
 def format_fallback_notice(primary: str, fallback: str,
                            reason: str) -> str:
     """Notice when the bot falls back from primary to a fallback provider."""
-    return (f"⚠️ <b>Data:</b> {primary} unavailable ({reason}). "
+    return (f"<b>Data:</b> {primary} unavailable ({reason}). "
             f"Running on {fallback} fallback.")
 
 
 def format_recovery_notice(primary: str) -> str:
     """Notice when the bot recovers back to the primary provider."""
-    return f"🟢 <b>Data:</b> {primary} back online."
+    return f"<b>Data:</b> {primary} back online."
