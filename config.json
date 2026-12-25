@@ -14,7 +14,10 @@
     "XAGUSD"
   ],
   "provider": "yahoo",
-  "provider_chain": ["twelvedata", "yahoo"],
+  "provider_chain": [
+    "twelvedata",
+    "yahoo"
+  ],
   "heads_up_enabled": true,
   "max_inside_candles": 5,
   "stale_minutes": 45,
@@ -68,13 +71,25 @@
   "default_plan": "free",
   "plans": {
     "free": {
-      "pairs": ["all"],
+      "pairs": [
+        "all"
+      ],
       "heads_up": false,
       "chart": true,
       "max_pairs": null
     },
     "pro": {
-      "pairs": ["all"],
+      "pairs": [
+        "all"
+      ],
+      "heads_up": true,
+      "chart": true,
+      "max_pairs": null
+    },
+    "owner": {
+      "pairs": [
+        "all"
+      ],
       "heads_up": true,
       "chart": true,
       "max_pairs": null

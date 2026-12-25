@@ -336,7 +336,9 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
         return
     parts = text.split()
     command = parts[0].lower().split("@")[0]
-    is_owner = bool(cfg.owner_chat_id) and chat_id == cfg.owner_chat_id
+    _u = get_user(db, chat_id)
+    is_owner = (bool(cfg.owner_chat_id) and chat_id == cfg.owner_chat_id) \
+        or (_u is not None and _u.plan == "owner")
 
     if command == "/start":
         existing = get_user(db, chat_id)
