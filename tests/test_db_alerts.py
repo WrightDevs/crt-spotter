@@ -75,9 +75,8 @@ class TestDedup(unittest.TestCase):
         s.data_status = "live"
         s.source = "yahoo"
         text = format_setup_alert(s)
-        for needle in ("EURUSD", "Daily", "bullish", "CRH", "CRL", "EQ",
-                       "below the range low", "closed back inside",
-                       "Now (C3)", "London", "Data: live", "Spotter only"):
+        for needle in ("EURUSD", "Daily", "Bullish", "CRH", "CRL", "EQ",
+                       "Sweep", "C2 closed", "Now", "London", "Spotter only"):
             self.assertIn(needle, text)
 
     def test_invalidation_alert_format(self):
@@ -86,12 +85,11 @@ class TestDedup(unittest.TestCase):
         s.crh = 1.1100
         s.crl = 1.1000
         text = format_invalidation(s, 1.1115)
-        self.assertIn("INVALIDATED", text)
+        self.assertIn("invalidated", text)
         self.assertIn("EURUSD", text)
         self.assertIn("Daily", text)
-        self.assertIn("bearish", text)
+        self.assertIn("Bearish", text)
         self.assertIn("1.11150", text)
-        self.assertIn("Spotter only", text)
 
     def test_invalidation_dedup_across_restart(self):
         db = Database(self.path)

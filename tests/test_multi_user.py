@@ -512,9 +512,10 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_pairs_shows_all_on_for_new_user(tmp_path):
-    """Regression: /pairs showed every pair off for a new user even
-    though effective pairs default to all entitled pairs."""
+
+def test_pairs_buttons_all_on_for_new_user(tmp_path):
+    """Regression: /pairs showed every pair off for a new user.
+    Buttons must reflect effective pairs (all on by default)."""
     from crt_spotter.bot_commands import handle_update
     from crt_spotter.config import load_config
     from crt_spotter.db import Database
@@ -522,19 +523,26 @@ def test_pairs_shows_all_on_for_new_user(tmp_path):
     db = Database(tmp_path / "t.db")
     sent = []
     class FakeBot:
-        def send_message(self, chat_id, text, **kw):
-            sent.append(text)
+        def send_message(self, chat_id, text, reply_markup=None):
+            sent.append((text, reply_markup)); return True
+        def edit_message(self, chat_id, mid, text, reply_markup=None):
+            sent.append((text, reply_markup)); return True
+        def answer_callback_query(self, cid, text=None):
+            pass
     def upd(text):
-        return {"update_id": 1, "message": {"chat": {"id": 42},
-                "from": {"username": "u", "first_name": "U"}, "text": text}}
+        return {"update_id": 1, "message": {"chat": {"id": 42, "type": "private"},
+                "text": text}}
+    def buttons(markup):
+        return [b["text"] for row in markup["inline_keyboard"] for b in row]
     handle_update(upd("/start"), db, cfg, FakeBot())
     handle_update(upd("/pairs"), db, cfg, FakeBot())
-    pairs_msg = sent[-1]
-    assert "⭕" not in pairs_msg, pairs_msg
-    assert pairs_msg.count("✅") == len(cfg.pairs)
-    # Toggling one off removes exactly that pair.
-    handle_update(upd("EURUSD"), db, cfg, FakeBot())
-    handle_update(upd("/pairs"), db, cfg, FakeBot())
-    assert "⭕ EURUSD" in sent[-1]
-    assert sent[-1].count("✅") == len(cfg.pairs) - 1
+    btns = buttons(sent[-1][1])
+    assert sum(b.startswith("✅") for b in btns) == len(cfg.pairs), btns
+    # Tap EURUSD button off via callback.
+    cb = {"update_id": 2, "callback_query": {"id": "x", "data": "pair:EURUSD",
+          "message": {"message_id": 9, "chat": {"id": 42}}}}
+    handle_update(cb, db, cfg, FakeBot())
+    btns = buttons(sent[-1][1])
+    assert "⬜ EURUSD" in btns
+    assert sum(b.startswith("✅") for b in btns) == len(cfg.pairs) - 1
     db.close()

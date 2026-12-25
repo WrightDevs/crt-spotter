@@ -20,82 +20,71 @@ def _fmt(symbol: str, value: float) -> str:
     return f"{value:.5f}"
 
 
+def _dir(s) -> str:
+    return "🟢" if s.direction == "bullish" else "🔴"
+
+
 def format_setup_alert(s: Setup, current_price: float | None = None,
                        is_fallback: bool = False) -> str:
+    """Short, scannable setup alert. HTML parse mode."""
     price = current_price if current_price is not None else s.c2_close
-    side = "above EQ (premium)" if price > s.eq else \
-        "below EQ (discount)" if price < s.eq else "at EQ"
-    arrow = "📈" if s.direction == "bullish" else "📉"
-    price_vs_eq = "above midpoint (EQ, premium)" if price > s.eq else \
-        "below midpoint (EQ, discount)" if price < s.eq else "at midpoint (EQ)"
-    return "\n\n".join([
-        f"{arrow} CRT SETUP — {s.symbol} {s.timeframe.capitalize()} ({s.direction})",
-        f"Range candle C1 opened {fmt_both(s.c1_open)}.",
-        f"Top of range (CRH): {_fmt(s.symbol, s.crh)}",
-        f"Midpoint (EQ): {_fmt(s.symbol, s.eq)}",
-        f"Bottom of range (CRL): {_fmt(s.symbol, s.crl)}",
-        f"What happened: C2 pushed {'above the range high' if s.direction == 'bearish' else 'below the range low'} "
-        f"to {_fmt(s.symbol, s.sweep_extreme)} "
-        f"({s.sweep_depth_pct:.1f}% of range), then closed back inside at "
-        f"{_fmt(s.symbol, s.c2_close)}.",
-        f"Now (C3): {_fmt(s.symbol, price)} — {price_vs_eq}.",
-    ] + _alert_tail(s, is_fallback=is_fallback))
+    side = "above EQ" if price > s.eq else "below EQ" if price < s.eq else "at EQ"
+    lines = [
+        f"{_dir(s)} <b>{s.symbol} · {s.timeframe.capitalize()} · "
+        f"{s.direction.capitalize()} CRT</b>",
+        f"CRH <b>{_fmt(s.symbol, s.crh)}</b> · EQ <b>{_fmt(s.symbol, s.eq)}</b> · "
+        f"CRL <b>{_fmt(s.symbol, s.crl)}</b>",
+        f"Sweep {_fmt(s.symbol, s.sweep_extreme)} "
+        f"({s.sweep_depth_pct:.1f}% of range) → C2 closed "
+        f"{_fmt(s.symbol, s.c2_close)}",
+        f"Now {_fmt(s.symbol, price)} — {side}",
+    ]
+    lines += _alert_tail(s, is_fallback=is_fallback)
+    return "\n".join(lines)
 
 
 def format_invalidation(s: Setup, re_sweep_price: float) -> str:
-    """Short invalidation follow-up message."""
-    arrow = "📈" if s.direction == "bullish" else "📉"
-    if s.direction == "bearish":
-        side = "above CRH"
-        action = "traded back above CRH"
-    else:
-        side = "below CRL"
-        action = "traded back below CRL"
+    level = s.crh if s.direction == "bearish" else s.crl
+    name = "CRH" if s.direction == "bearish" else "CRL"
     return "\n".join([
-        f"{arrow} CRT INVALIDATED — {s.symbol} {s.timeframe.capitalize()} "
-        f"({s.direction})",
-        f"{action} {_fmt(s.symbol, re_sweep_price)} "
-        f"({side} {_fmt(s.symbol, s.crh if s.direction == 'bearish' else s.crl)}).",
-        "Setup no longer valid. Spotter only — your analysis, your entry.",
+        f"⚪ <b>{s.symbol} · {s.timeframe.capitalize()} · "
+        f"{s.direction.capitalize()} CRT invalidated</b>",
+        f"C3 re-swept {name} {_fmt(s.symbol, level)} "
+        f"(traded {_fmt(s.symbol, re_sweep_price)}). Setup dead.",
     ])
 
 
 def format_heads_up(h: HeadsUp) -> str:
-    arrow = "📈" if h.direction == "bullish" else "📉"
-    return "\n\n".join([
-        f"{arrow} CRT HEADS-UP — {h.symbol} {h.timeframe.capitalize()} ({h.direction}) — developing, not confirmed",
-        f"Range candle C1 opened {fmt_both(h.c1_open)}.",
-        f"Top of range (CRH): {_fmt(h.symbol, h.crh)}",
-        f"Midpoint (EQ): {_fmt(h.symbol, h.eq)}",
-        f"Bottom of range (CRL): {_fmt(h.symbol, h.crl)}",
-        f"Price has pushed beyond the range but C2 is still open. "
-        f"It only becomes a setup if C2 closes back inside the range.",
-    ])
+    lines = [
+        f"🟡 <b>{h.symbol} · {h.timeframe.capitalize()} · "
+        f"{h.direction.capitalize()} CRT forming</b>",
+        f"CRH <b>{_fmt(h.symbol, h.crh)}</b> · EQ <b>{_fmt(h.symbol, h.eq)}</b> · "
+        f"CRL <b>{_fmt(h.symbol, h.crl)}</b>",
+        f"Swept {_fmt(h.symbol, h.sweep_extreme)} — C2 still open. "
+        f"Confirms only if C2 closes back inside.",
+    ]
+    if getattr(h, "c2_close_time", None):
+        lines.append(f"C2 closes {fmt_both(h.c2_close_time)}")
+    return "\n".join(lines)
 
 
 def caption_setup(s: Setup, current_price: float | None = None) -> str:
-    """Short caption for the photo (under 1024 chars)."""
     price = current_price if current_price is not None else s.c2_close
-    side = "above EQ" if price > s.eq else \
-        "below EQ" if price < s.eq else "at EQ"
-    arrow = "📈" if s.direction == "bullish" else "📉"
+    side = "above EQ" if price > s.eq else "below EQ" if price < s.eq else "at EQ"
     return (
-        f"{arrow} {s.symbol} {s.timeframe.capitalize()} CRT — {s.direction}\n"
-        f"CRH {_fmt(s.symbol, s.crh)} | EQ {_fmt(s.symbol, s.eq)} | "
+        f"{_dir(s)} {s.symbol} · {s.timeframe.capitalize()} · {s.direction}\n"
+        f"CRH {_fmt(s.symbol, s.crh)} · EQ {_fmt(s.symbol, s.eq)} · "
         f"CRL {_fmt(s.symbol, s.crl)}\n"
         f"Sweep {_fmt(s.symbol, s.sweep_extreme)} "
-        f"({s.sweep_depth_pct:.1f}% of range)\n"
-        f"C2 close {_fmt(s.symbol, s.c2_close)}\n"
+        f"({s.sweep_depth_pct:.1f}%) → C2 {_fmt(s.symbol, s.c2_close)}\n"
         f"Now {_fmt(s.symbol, price)} — {side}"
     )
 
 
 def caption_heads_up(h: HeadsUp) -> str:
-    arrow = "📈" if h.direction == "bullish" else "📉"
     return (
-        f"{arrow} {h.symbol} {h.timeframe.capitalize()} CRT — "
-        f"{h.direction} (developing)\n"
-        f"CRH {_fmt(h.symbol, h.crh)} | EQ {_fmt(h.symbol, h.eq)} | "
+        f"🟡 {h.symbol} · {h.timeframe.capitalize()} · {h.direction} forming\n"
+        f"CRH {_fmt(h.symbol, h.crh)} · EQ {_fmt(h.symbol, h.eq)} · "
         f"CRL {_fmt(h.symbol, h.crl)}\n"
         f"Swept {_fmt(h.symbol, h.sweep_extreme)} — C2 still open"
     )
@@ -103,24 +92,27 @@ def caption_heads_up(h: HeadsUp) -> str:
 
 def _alert_tail(s: Setup, is_fallback: bool = False) -> list[str]:
     lines = []
-    if s.tags:
-        lines.append(
-            "Tags: prior level " + s.tags.get("prior_level", "?") +
-            "; HTF FVG " + s.tags.get("htf_fvg", "?") +
-            "; " + s.tags.get("weekly_agreement", "?") +
-            "; sweep session " + s.tags.get("sweep_session", "?"))
-    if s.c3_open:
-        lines.append(f"C3 open: {fmt_both(s.c3_open)}")
     if s.c3_close_time:
-        lines.append(f"C3 close: {fmt_both(s.c3_close_time)}")
-    source_line = f"Data: {s.data_status} ({s.source}"
-    if s.source_symbol and s.source_symbol != s.symbol:
-        source_line += f", {s.source_symbol}"
-    if is_fallback:
-        source_line += " — fallback"
-    source_line += ")"
-    lines.append(source_line)
-    lines.append("Spotter only — your analysis, your entry.")
+        lines.append(f"C3 closes {fmt_both(s.c3_close_time)}")
+    if s.tags:
+        t = s.tags
+        bits = []
+        if t.get("prior_level") not in (None, "?", "no"):
+            bits.append(f"prior level {t['prior_level']}")
+        if t.get("htf_fvg") not in (None, "?", "no"):
+            bits.append(f"HTF FVG {t['htf_fvg']}")
+        if t.get("weekly_agreement") not in (None, "?"):
+            bits.append(str(t["weekly_agreement"]))
+        if t.get("sweep_session") not in (None, "?"):
+            bits.append(f"{t['sweep_session']} sweep")
+        if bits:
+            lines.append(" · ".join(bits))
+    if is_fallback or s.data_status != "live":
+        src = s.source + (f", {s.source_symbol}" if s.source_symbol
+                          and s.source_symbol != s.symbol else "")
+        lines.append(f"⚠️ Data {s.data_status} ({src}"
+                     + (" — fallback" if is_fallback else "") + ")")
+    lines.append("<i>Spotter only — your analysis, your entry.</i>")
     return lines
 
 
@@ -183,7 +175,7 @@ class TelegramSender:
         if now < retry:
             return False  # rate-limited for this chat
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
-        payload = json.dumps({"chat_id": chat_id, "text": message}).encode()
+        payload = json.dumps({"chat_id": chat_id, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}).encode()
         req = urllib.request.Request(
             url, data=payload,
             headers={"Content-Type": "application/json"})
@@ -369,7 +361,7 @@ def caption_setup_from_row(row: sqlite3.Row) -> str:
     # line and the CRH/EQ/CRL lines for a short caption.
     lines = row["message"].split("\n")
     header = lines[0] if lines else "CRT Alert"
-    price_lines = [l for l in lines if l.startswith(("Top of range", "Midpoint", "Bottom of range"))]
+    price_lines = [l for l in lines if l.startswith("CRH")]
     short = "\n".join([header] + price_lines[:3])
     if len(short) > 900:
         short = short[:900] + "..."
@@ -379,17 +371,10 @@ def caption_setup_from_row(row: sqlite3.Row) -> str:
 def format_fallback_notice(primary: str, fallback: str,
                            reason: str) -> str:
     """Notice when the bot falls back from primary to a fallback provider."""
-    return "\n".join([
-        f"🔴 CRT SPOTTER — {primary} unavailable ({reason})",
-        f"Running on {fallback} fallback.",
-        "Spotter only — your analysis, your entry.",
-    ])
+    return (f"⚠️ <b>Data:</b> {primary} unavailable ({reason}). "
+            f"Running on {fallback} fallback.")
 
 
 def format_recovery_notice(primary: str) -> str:
     """Notice when the bot recovers back to the primary provider."""
-    return "\n".join([
-        f"🟢 CRT SPOTTER — {primary} back online.",
-        "Resuming primary provider.",
-        "Spotter only — your analysis, your entry.",
-    ])
+    return f"🟢 <b>Data:</b> {primary} back online."

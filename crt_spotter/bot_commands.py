@@ -1,11 +1,9 @@
-"""Telegram bot command handling for multi-user CRT Spotter.
+"""Telegram bot commands for multi-user CRT Spotter.
 
-Commands are processed via ``handle_update(update)`` which can be called
-from a long-poll loop (current) or a webhook (future). Update offsets are
-stored in SQLite so restarts don't reprocess updates.
-
-No new service is needed — the existing worker loop calls
-``poll_updates()`` between scans.
+Short, professional messages. Inline buttons for pairs/menu.
+Command menu is registered via setMyCommands on startup (no BotFather
+setup needed). handle_update() is shared by the long-poll thread now
+and a webhook later.
 """
 from __future__ import annotations
 
@@ -14,300 +12,351 @@ import os
 import traceback
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
-from typing import Any
 
 from .config import Config
 from .db import Database
 from .users import (
-    entitlements_for, effective_pairs_for_user, get_user, grant_plan,
-    effective_pairs_for_user, get_user_pairs, list_users, seed_owner, set_user_status,
-    toggle_user_pair, upsert_user,
+    effective_pairs_for_user, entitlements_for, get_user, grant_plan,
+    set_user_status, toggle_user_pair, upsert_user,
 )
+
+COMMANDS = [
+    {"command": "start", "description": "Start alerts"},
+    {"command": "pairs", "description": "Choose instruments"},
+    {"command": "status", "description": "Your plan and settings"},
+    {"command": "help", "description": "How CRT Spotter works"},
+    {"command": "stop", "description": "Pause alerts"},
+]
+
+WELCOME = (
+    "<b>CRT Spotter</b>\n"
+    "Weekly &amp; Daily Candle Range Theory alerts, in plain English.\n\n"
+    "You're in. All 12 instruments are on.\n"
+    "<i>Spotter only — your analysis, your entry.</i>"
+)
+WELCOME_BACK = "<b>CRT Spotter</b>\nAlerts resumed. You're all set."
+HELP = (
+    "<b>How it works</b>\n"
+    "<b>C1</b> — closed candle. Its high/low are the range (CRH/CRL), "
+    "midpoint is EQ.\n"
+    "<b>C2</b> — sweeps one side, closes back inside. That's the setup.\n"
+    "<b>C3</b> — next candle. Your analysis, your entry.\n\n"
+    "🟢 Bullish (low swept) · 🔴 Bearish (high swept)\n"
+    "🟡 Forming — C2 still open, not confirmed\n"
+    "⚪ Invalidated — C3 re-swept the level, setup dead\n\n"
+    "<i>No signals, stops or targets. Spotter only.</i>"
+)
+NOT_REGISTERED = "Send /start first."
+UNKNOWN = "Didn't catch that. Use the menu below. 👇"
+
+
+def _menu_keyboard() -> dict:
+    return {"inline_keyboard": [
+        [{"text": "📊 Instruments", "callback_data": "menu:pairs"},
+         {"text": "⚙️ Status", "callback_data": "menu:status"}],
+        [{"text": "❓ How it works", "callback_data": "menu:help"},
+         {"text": "⏸ Pause", "callback_data": "menu:stop"}],
+    ]}
+
+
+def _pairs_keyboard(db, user, cfg) -> dict:
+    ent = entitlements_for(user, cfg)
+    current = set(effective_pairs_for_user(db, user, cfg))
+    rows, row = [], []
+    for p in sorted(ent["pairs"]):
+        mark = "✅" if p in current else "⬜"
+        row.append({"text": f"{mark} {p}", "callback_data": f"pair:{p}"})
+        if len(row) == 3:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    rows.append([{"text": "All on", "callback_data": "pair:ALL_ON"},
+                 {"text": "All off", "callback_data": "pair:ALL_OFF"},
+                 {"text": "Done", "callback_data": "menu:status"}])
+    return {"inline_keyboard": rows}
 
 
 class TelegramBot:
-    """Thin wrapper over the Telegram Bot API using urllib only."""
+    """Thin Telegram Bot API wrapper (urllib only)."""
 
     def __init__(self, token: str):
         self.token = token
         self.base = f"https://api.telegram.org/bot{token}"
 
-    def get_updates(self, offset: int | None = None,
-                    timeout: int = 5) -> dict:
-        """Long-poll getUpdates. Returns the raw JSON response."""
-        params: dict[str, str | int] = {"timeout": timeout}
-        if offset is not None:
-            params["offset"] = offset
-        url = self.base + "/getUpdates?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url)
-        with urllib.request.urlopen(req, timeout=timeout + 5) as resp:
+    def _call(self, method: str, payload: dict | None = None,
+              timeout: int = 30) -> dict:
+        data = json.dumps(payload or {}).encode()
+        req = urllib.request.Request(
+            f"{self.base}/{method}", data=data,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
 
+    def get_updates(self, offset: int | None = None, timeout: int = 5) -> dict:
+        params: dict = {"timeout": timeout,
+                        "allowed_updates": ["message", "callback_query"]}
+        if offset is not None:
+            params["offset"] = offset
+        return self._call("getUpdates", params, timeout=timeout + 5)
+
     def send_message(self, chat_id: str, text: str,
-                     parse_mode: str | None = None) -> bool:
-        """Send a text message. Returns True if OK."""
-        payload: dict[str, str] = {"chat_id": chat_id, "text": text}
-        if parse_mode:
-            payload["parse_mode"] = parse_mode
-        data = json.dumps(payload).encode()
-        req = urllib.request.Request(
-            self.base + "/sendMessage",
-            data=data,
-            headers={"Content-Type": "application/json"})
+                     reply_markup: dict | None = None) -> bool:
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                   "disable_web_page_preview": True}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                body = json.loads(resp.read())
-            return body.get("ok", False)
+            return bool(self._call("sendMessage", payload).get("ok"))
         except Exception:
             return False
 
-    def answer_callback_query(self, callback_query_id: str) -> None:
-        """Ack a callback query (inline keyboard)."""
+    def edit_message(self, chat_id: str, message_id: int, text: str,
+                     reply_markup: dict | None = None) -> bool:
+        payload = {"chat_id": chat_id, "message_id": message_id,
+                   "text": text, "parse_mode": "HTML"}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         try:
-            url = (self.base + "/answerCallbackQuery"
-                   + "?" + urllib.parse.urlencode(
-                       {"callback_query_id": callback_query_id}))
-            urllib.request.urlopen(url, timeout=10)
+            return bool(self._call("editMessageText", payload).get("ok"))
+        except Exception:
+            return False
+
+    def answer_callback_query(self, callback_query_id: str,
+                              text: str | None = None) -> None:
+        try:
+            payload = {"callback_query_id": callback_query_id}
+            if text:
+                payload["text"] = text
+            self._call("answerCallbackQuery", payload, timeout=10)
         except Exception:
             pass
 
+    def setup_profile(self) -> None:
+        """Register the / command menu + descriptions. Idempotent;
+        replaces manual BotFather setup."""
+        try:
+            self._call("setMyCommands", {"commands": COMMANDS})
+            self._call("setMyShortDescription", {
+                "short_description":
+                "Weekly & Daily CRT alerts on Telegram. Spotter only."})
+            self._call("setMyDescription", {
+                "description":
+                "CRT Spotter watches 12 instruments for Weekly and Daily "
+                "Candle Range Theory setups and alerts you in plain "
+                "English when C2 sweeps the range and closes back "
+                "inside.\n\nSpotter only — your analysis, your entry."})
+        except Exception:
+            traceback.print_exc()
 
-def _welcome_text(bot_username: str | None) -> str:
-    at = f"@{bot_username}" if bot_username else ""
+
+def _status_text(db, user, cfg) -> str:
+    ent = entitlements_for(user, cfg)
+    pairs = effective_pairs_for_user(db, user, cfg)
     return (
-        "👋 Welcome to CRT Spotter!\n\n"
-        "I spot Candle Range Theory (CRT) setups on Weekly and Daily "
-        "candles and send you plain-English Telegram alerts.\n\n"
-        "How it works:\n"
-        "• C1 = a closed weekly/daily candle defining CRH (top), EQ "
-        "(midpoint), CRL (bottom)\n"
-        "• C2 = a later candle that sweeps one side of C1 by at least "
-        "max(2 ticks, spread), leaves the other side untouched, and "
-        "closes back inside → SETUP alert\n"
-        "• C3 = the candle after C2 — watch it for your own analysis\n"
-        "• Chained CRTs: C2 becomes the next C1, so C3 can start a new "
-        "setup immediately\n\n"
-        "Spotter only — no entry signals, no stop/target advice, no "
-        "order execution. You do all analysis and entries yourself.\n\n"
-        "Commands:\n"
-        "/start — register & show settings\n"
-        "/stop — pause alerts\n"
-        "/help — this message\n"
-        "/pairs — choose which instruments you monitor\n"
-        "/status — show your plan and pairs\n"
+        "<b>Your status</b>\n"
+        f"Plan: <b>{user.plan}</b> · Alerts: <b>{user.status}</b>\n"
+        f"Instruments: <b>{len(pairs)}/{len(ent['pairs'])}</b> on\n"
+        f"Heads-up alerts: <b>{'on' if ent['heads_up'] else 'off'}</b> · "
+        f"Charts: <b>{'on' if ent['chart'] else 'off'}</b>"
     )
 
 
-def _help_text() -> str:
-    return (
-        "📘 CRT Spotter — how it works\n\n"
-        "Candle Range Theory (CRT) setups:\n"
-        "1. C1 = closed candle: CRH = high, CRL = low, EQ = midpoint\n"
-        "2. C2 = sweeps one side of C1 (by at least max(2 ticks, "
-        "spread)), other side untouched, closes back inside\n"
-        "   → Bullish if CRL swept, bearish if CRH swept\n"
-        "3. C3 = the candle after C2 — this is where you do your own "
-        "analysis\n\n"
-        "Spotter only: no entry signals, no stop/target advice, no "
-        "order execution, never requests trading credentials.\n\n"
-        "Commands:\n"
-        "/start — register & show settings\n"
-        "/stop — pause alerts\n"
-        "/start — reactivate\n"
-        "/help — this message\n"
-        "/pairs — toggle instruments\n"
-        "/status — your plan & pairs\n"
-    )
+def _pairs_text(db, user, cfg) -> str:
+    pairs = effective_pairs_for_user(db, user, cfg)
+    return f"<b>Instruments</b> — {len(pairs)} on\nTap to toggle."
 
 
 def handle_update(update: dict, db: Database, cfg: Config,
                   bot: TelegramBot) -> None:
-    """Process a single Telegram update. Never raises on malformed input.
-
-    Safe to call from a webhook or a long-poll loop.
-    """
+    """Process one update. Never raises on malformed input."""
     try:
-        _handle_update_impl(update, db, cfg, bot)
-    except Exception:  # noqa: BLE001 — never crash the loop on bad input
-        pass
+        if update.get("callback_query"):
+            _handle_callback(update["callback_query"], db, cfg, bot)
+        else:
+            _handle_message(update, db, cfg, bot)
+    except Exception:
+        traceback.print_exc()
 
 
-def _handle_update_impl(update: dict, db: Database, cfg: Config,
-                        bot: TelegramBot) -> None:
+def _handle_callback(cb: dict, db, cfg, bot) -> None:
+    chat_id = str((cb.get("message") or {}).get("chat", {}).get("id") or "")
+    message_id = (cb.get("message") or {}).get("message_id")
+    data = cb.get("data") or ""
+    user = get_user(db, chat_id) if chat_id else None
+    if not user:
+        bot.answer_callback_query(cb["id"], "Send /start first.")
+        return
+    if data.startswith("pair:"):
+        ent = entitlements_for(user, cfg)
+        current = set(effective_pairs_for_user(db, user, cfg))
+        target = data[5:]
+        if target == "ALL_ON":
+            for p in ent["pairs"]:
+                toggle_user_pair(db, chat_id, p, True)
+            note = "All instruments on."
+        elif target == "ALL_OFF":
+            for p in ent["pairs"]:
+                toggle_user_pair(db, chat_id, p, False)
+            note = "All instruments off."
+        elif target in ent["pairs"]:
+            enable = target not in current
+            toggle_user_pair(db, chat_id, target, enable)
+            note = f"{target} {'on' if enable else 'off'}."
+        else:
+            note = "Not in your plan."
+        bot.answer_callback_query(cb["id"], note)
+        if message_id:
+            bot.edit_message(chat_id, message_id, _pairs_text(db, user, cfg),
+                             _pairs_keyboard(db, user, cfg))
+        return
+    bot.answer_callback_query(cb["id"])
+    if data == "menu:pairs":
+        bot.send_message(chat_id, _pairs_text(db, user, cfg),
+                         _pairs_keyboard(db, user, cfg))
+    elif data == "menu:status":
+        bot.send_message(chat_id, _status_text(db, user, cfg),
+                         _menu_keyboard())
+    elif data == "menu:help":
+        bot.send_message(chat_id, HELP, _menu_keyboard())
+    elif data == "menu:stop":
+        set_user_status(db, chat_id, "stopped")
+        bot.send_message(chat_id,
+                         "⏸ Alerts paused. Send /start to resume.")
+
+
+def _handle_message(update: dict, db, cfg, bot) -> None:
     message = update.get("message") or update.get("edited_message")
     if not message:
         return
-
     chat = message.get("chat") or {}
-    chat_id = str(chat.get("id"))
-    if not chat_id:
-        return
-
+    if chat.get("type") not in (None, "private"):
+        return  # private chats only; ignore groups/channels
+    chat_id = str(chat.get("id") or "")
     text = (message.get("text") or "").strip()
-    if not text:
+    if not chat_id or not text:
         return
-
-    username = chat.get("username")
-    first_name = chat.get("first_name")
     parts = text.split()
-    command = parts[0].lower()
-    # Strip bot username suffix if present: /start@botname
-    if "@" in command:
-        command = command.split("@")[0]
+    command = parts[0].lower().split("@")[0]
+    is_owner = bool(cfg.owner_chat_id) and chat_id == cfg.owner_chat_id
 
-    # --- /start ---------------------------------------------------------
     if command == "/start":
         existing = get_user(db, chat_id)
-        user = upsert_user(db, chat_id, username=username,
-                           first_name=first_name)
-        # Reactivate if previously stopped
+        upsert_user(db, chat_id, username=chat.get("username"),
+                    first_name=chat.get("first_name"))
         if existing and existing.status == "stopped":
             set_user_status(db, chat_id, "active")
+            bot.send_message(chat_id, WELCOME_BACK, _menu_keyboard())
+        elif existing:
             user = get_user(db, chat_id)
-        text_out = _welcome_text(cfg.bot_username)
-        if existing and existing.status == "stopped":
-            text_out += "\n\nYou were previously stopped. You're back " \
-                "active — alerts will resume."
-        bot.send_message(chat_id, text_out)
+            bot.send_message(chat_id, _status_text(db, user, cfg),
+                             _menu_keyboard())
+        else:
+            bot.send_message(chat_id, WELCOME, _menu_keyboard())
         return
 
-    # --- /stop ----------------------------------------------------------
     if command == "/stop":
-        user = set_user_status(db, chat_id, "stopped")
-        if user:
+        if set_user_status(db, chat_id, "stopped"):
             bot.send_message(chat_id,
-                "⏸️ Alerts paused. Send /start anytime to reactivate.")
+                             "⏸ Alerts paused. Send /start to resume.")
+        else:
+            bot.send_message(chat_id, NOT_REGISTERED)
         return
 
-    # --- /help ----------------------------------------------------------
     if command == "/help":
-        bot.send_message(chat_id, _help_text())
+        bot.send_message(chat_id, HELP, _menu_keyboard())
         return
 
-    # --- /status --------------------------------------------------------
-    if command == "/status":
+    if command in ("/status", "/pairs"):
         user = get_user(db, chat_id)
         if not user:
-            bot.send_message(chat_id,
-                "You're not registered. Send /start first.")
-            return
-        ent = entitlements_for(user, cfg)
-        pairs = effective_pairs_for_user(db, user, cfg)
-        pairs_str = ", ".join(pairs) if pairs else "(none)"
-        heads_up = "on" if ent["heads_up"] else "off"
-        chart = "on" if ent["chart"] else "off"
-        since = user.created_at[:10] if user.created_at else "?"
-        text_out = (
-            f"📊 Your status\n"
-            f"Plan: {user.plan}\n"
-            f"Status: {user.status}\n"
-            f"Pairs: {pairs_str}\n"
-            f"Heads-up: {heads_up}\n"
-            f"Charts: {chart}\n"
-            f"Member since: {since}"
-        )
-        bot.send_message(chat_id, text_out)
+            bot.send_message(chat_id, NOT_REGISTERED)
+        elif command == "/status":
+            bot.send_message(chat_id, _status_text(db, user, cfg),
+                             _menu_keyboard())
+        else:
+            bot.send_message(chat_id, _pairs_text(db, user, cfg),
+                             _pairs_keyboard(db, user, cfg))
         return
 
-    # --- /pairs ---------------------------------------------------------
-    if command == "/pairs":
-        user = get_user(db, chat_id)
-        if not user:
-            bot.send_message(chat_id,
-                "You're not registered. Send /start first.")
-            return
-        ent = entitlements_for(user, cfg)
-        entitled = set(ent["pairs"])
-        current = set(effective_pairs_for_user(db, user, cfg))
-        # Build inline keyboard as text lines since inline_keyboard
-        # markup via urllib is more complex; use simple text list.
-        lines = ["Choose pairs to monitor (reply with pair symbol to toggle):\n"]
-        for p in sorted(entitled):
-            mark = "✅" if p in current else "⭕"
-            lines.append(f"{mark} {p}")
-        lines.append(
-            "\nReply with a pair symbol (e.g. EURUSD) to toggle it on/off."
-        )
-        # Store that we're awaiting a pair toggle — we handle any text
-        # that looks like a pair symbol below.
+    if command == "/test" and is_owner:
+        _send_test_alert(db, cfg, bot, chat_id)
+        return
+
+    if command == "/users" and is_owner:
+        summary = db.count_users_by_plan_status()
+        lines = ["<b>Users</b>"]
+        for plan, statuses in sorted(summary.items()):
+            lines.append(f"{plan}: " + ", ".join(
+                f"{s} {c}" for s, c in sorted(statuses.items())))
         bot.send_message(chat_id, "\n".join(lines))
         return
 
-    # --- Pair toggle (plain symbol text) --------------------------------
+    if command == "/grant" and is_owner:
+        if len(parts) < 3:
+            bot.send_message(chat_id, "Usage: /grant &lt;chat_id&gt; &lt;plan&gt;")
+        elif grant_plan(db, parts[1], parts[2].lower()):
+            bot.send_message(chat_id,
+                             f"✅ {parts[1]} → {parts[2].lower()}")
+        else:
+            bot.send_message(chat_id, "Couldn't grant that plan.")
+        return
+
+    if command.startswith("/"):
+        bot.send_message(chat_id, UNKNOWN, _menu_keyboard())
+        return
+
+    # Plain text: pair symbol toggles, anything else gets the menu.
     user = get_user(db, chat_id)
     if user and text.upper() in cfg.pairs:
         pair = text.upper()
         ent = entitlements_for(user, cfg)
         if pair not in ent["pairs"]:
-            bot.send_message(chat_id,
-                f"{pair} is not in your plan ({user.plan}).")
+            bot.send_message(chat_id, f"{pair} isn't in your plan.")
             return
-        current = set(effective_pairs_for_user(db, user, cfg))
-        enable = pair not in current
+        enable = pair not in set(effective_pairs_for_user(db, user, cfg))
         toggle_user_pair(db, chat_id, pair, enable)
-        action = "added" if enable else "removed"
-        bot.send_message(chat_id,
-            f"{pair} {action} from your monitored pairs.")
+        bot.send_message(chat_id, f"{'✅' if enable else '⬜'} {pair} "
+                                  f"{'on' if enable else 'off'}.",
+                         _pairs_keyboard(db, user, cfg))
         return
+    bot.send_message(chat_id, UNKNOWN if user else NOT_REGISTERED,
+                     _menu_keyboard() if user else None)
 
-    # --- /users (owner only) -------------------------------------------
-    if command == "/users":
-        if cfg.owner_chat_id and chat_id == cfg.owner_chat_id:
-            summary = db.count_users_by_plan_status()
-            lines = ["👥 User counts by plan / status:\n"]
-            for plan, statuses in sorted(summary.items()):
-                status_str = "; ".join(
-                    f"{s}: {c}" for s, c in sorted(statuses.items()))
-                lines.append(f"{plan}: {status_str}")
-            bot.send_message(chat_id, "\n".join(lines))
-        else:
-            bot.send_message(chat_id, "Owner-only command.")
+
+def _send_test_alert(db, cfg, bot, chat_id: str) -> None:
+    """Owner-only /test: send the most recent stored setup, labelled
+    TEST, exactly as users would receive it."""
+    rows = db.list_setups(1)
+    if not rows:
+        bot.send_message(chat_id, "No setups stored yet to test with.")
         return
-
-    # --- /grant <chat_id> <plan> (owner only) -------------------------
-    if command == "/grant":
-        if not (cfg.owner_chat_id and chat_id == cfg.owner_chat_id):
-            bot.send_message(chat_id, "Owner-only command.")
-            return
-        if len(parts) < 3:
-            bot.send_message(chat_id,
-                "Usage: /grant <chat_id> <plan>")
-            return
-        target_chat_id = parts[1]
-        plan = parts[2].lower()
-        user = grant_plan(db, target_chat_id, plan)
-        if user:
-            bot.send_message(chat_id,
-                f"Granted {plan} to {target_chat_id}.")
-        else:
-            bot.send_message(chat_id, "Failed to grant plan.")
-        return
-
-    # --- Unknown command ------------------------------------------------
-    bot.send_message(chat_id,
-        "Unknown command. Send /help for available commands.")
+    r = rows[0]
+    arrow = "🟢" if r["direction"] == "bullish" else "🔴"
+    bot.send_message(chat_id, "\n".join([
+        "🧪 <b>TEST — sample alert</b>",
+        f"{arrow} <b>{r['symbol']} · {r['timeframe'].capitalize()} · "
+        f"{r['direction'].capitalize()} CRT</b>",
+        f"CRH <b>{r['crh']}</b> · EQ <b>{r['eq']}</b> · CRL <b>{r['crl']}</b>",
+        f"Sweep {r['sweep_extreme']} ({r['sweep_depth_pct']:.1f}% of range) "
+        f"→ C2 closed {r['c2_close']}",
+        "<i>Spotter only — your analysis, your entry.</i>",
+    ]))
 
 
 def get_update_offset(db: Database) -> int:
-    """Return the last processed update offset, or 0."""
     val = db.get_state("tg_update_offset")
     return int(val) if val else 0
 
 
 def save_update_offset(db: Database, offset: int) -> None:
-    """Persist the last processed update offset."""
     db.set_state("tg_update_offset", str(offset))
 
 
 def poll_loop(db_path, cfg: Config, stop_event=None) -> None:
-    """Long-poll Telegram commands continuously in its own thread.
-
-    Uses its own Database connection so command replies are never
-    blocked by the scan loop or its sleep interval.
-    """
+    """Long-poll commands continuously in its own thread."""
     import time as _time
     db = Database(db_path)
+    profile_done = False
     try:
         while stop_event is None or not stop_event.is_set():
             try:
@@ -316,14 +365,13 @@ def poll_loop(db_path, cfg: Config, stop_event=None) -> None:
                     _time.sleep(30)
                     continue
                 bot = TelegramBot(token)
-                offset = get_update_offset(db)
-                resp = bot.get_updates(offset=offset, timeout=25)
+                if not profile_done:
+                    bot.setup_profile()
+                    profile_done = True
+                resp = bot.get_updates(offset=get_update_offset(db),
+                                       timeout=25)
                 for upd in resp.get("result", []):
-                    try:
-                        handle_update(upd, db, cfg, bot)
-                    except Exception:
-                        traceback.print_exc()
-                        continue
+                    handle_update(upd, db, cfg, bot)
                     save_update_offset(db, upd.get("update_id", 0) + 1)
             except Exception:
                 traceback.print_exc()
@@ -334,28 +382,15 @@ def poll_loop(db_path, cfg: Config, stop_event=None) -> None:
 
 def poll_updates(db: Database, cfg: Config,
                  bot: TelegramBot | None = None) -> None:
-    """Poll Telegram getUpdates once and handle any updates.
-
-    Call this from the worker loop between scans. Uses a short timeout
-    so it doesn't block scanning for long.
-    """
+    """One-shot poll (kept for scan-once/manual use)."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
     if not token:
-        # No bot token configured — skip polling.
         return
-    if bot is None:
-        bot = TelegramBot(token)
-    offset = get_update_offset(db)
+    bot = bot or TelegramBot(token)
     try:
-        resp = bot.get_updates(offset=offset, timeout=2)
+        resp = bot.get_updates(offset=get_update_offset(db), timeout=2)
     except Exception:
         return
-    updates = resp.get("result", [])
-    for upd in updates:
-        try:
-            handle_update(upd, db, cfg, bot)
-        except Exception:
-            traceback.print_exc()
-            continue  # offset not advanced: update will be retried
-        uid = upd.get("update_id", 0)
-        save_update_offset(db, uid + 1)
+    for upd in resp.get("result", []):
+        handle_update(upd, db, cfg, bot)
+        save_update_offset(db, upd.get("update_id", 0) + 1)

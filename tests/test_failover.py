@@ -114,12 +114,10 @@ class TestFallbackLabels(unittest.TestCase):
         msg = format_fallback_notice("twelvedata", "yahoo", "rate limit")
         self.assertIn("twelvedata unavailable", msg)
         self.assertIn("yahoo fallback", msg)
-        self.assertIn("Spotter only", msg)
 
     def test_recovery_notice_format(self):
         msg = format_recovery_notice("twelvedata")
         self.assertIn("twelvedata back online", msg)
-        self.assertIn("Spotter only", msg)
 
     def test_setup_alert_fallback_label(self):
         c1 = candle(0, 1.1050, 1.1100, 1.1000, 1.1060)
