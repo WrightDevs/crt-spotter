@@ -401,6 +401,19 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
         bot.send_message(chat_id, "\n".join(lines))
         return
 
+    if command == "/announce" and is_owner:
+        msg = text[len(parts[0]):].strip()
+        if not msg:
+            bot.send_message(chat_id, "Usage: /announce <message>")
+            return
+        rows = db.conn.execute(
+            "SELECT telegram_chat_id FROM users WHERE status='active'"
+        ).fetchall()
+        sent = sum(1 for r in rows
+                   if bot.send_message(r[0], msg))
+        bot.send_message(chat_id, f"Announced to {sent}/{len(rows)} users.")
+        return
+
     if command == "/grant" and is_owner:
         if len(parts) < 3:
             bot.send_message(chat_id, "Usage: /grant &lt;chat_id&gt; &lt;plan&gt;")
