@@ -561,3 +561,25 @@ def test_dashboard_metrics_and_auth(tmp_path):
     assert m["users"]["active"] == 2
     assert m["users"]["new_7d"] == 2
     assert "setups" in m and "platform" in m
+
+
+def test_users_command_owner(tmp_path):
+    """Regression: /users crashed (db.count_users_by_plan_status
+    does not exist) and the exception was swallowed."""
+    from crt_spotter.bot_commands import handle_update
+    from crt_spotter.config import load_config
+    from crt_spotter.db import Database
+    from crt_spotter.users import upsert_user
+    cfg = load_config("config.json")
+    db = Database(tmp_path / "t.db")
+    upsert_user(db, "42", plan="owner")
+    upsert_user(db, "43")
+    sent = []
+    class FakeBot:
+        def send_message(self, chat_id, text, reply_markup=None):
+            sent.append(text); return True
+    handle_update({"message": {"chat": {"id": 42, "type": "private"},
+                   "text": "/users"}}, db, cfg, FakeBot())
+    assert sent and "owner: active 1" in sent[-1], sent
+    assert "free: active 1" in sent[-1], sent
+    db.close()

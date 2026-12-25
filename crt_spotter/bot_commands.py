@@ -16,7 +16,8 @@ import urllib.request
 from .config import Config
 from .db import Database
 from .users import (
-    effective_pairs_for_user, entitlements_for, get_user, grant_plan,
+    count_users_by_plan_status, effective_pairs_for_user,
+    entitlements_for, get_user, grant_plan,
     set_user_status, toggle_user_pair, upsert_user,
 )
 
@@ -392,7 +393,7 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
         return
 
     if command == "/users" and is_owner:
-        summary = db.count_users_by_plan_status()
+        summary = count_users_by_plan_status(db)
         lines = ["<b>Users</b>"]
         for plan, statuses in sorted(summary.items()):
             lines.append(f"{plan}: " + ", ".join(
