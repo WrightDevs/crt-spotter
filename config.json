@@ -63,5 +63,21 @@
   "api_batch_size": 6,
   "api_batch_pause_seconds": 65.0,
   "incremental_window_days": 3,
-  "api_sleep_enabled": true
+  "api_sleep_enabled": true,
+  "multi_user_enabled": true,
+  "default_plan": "free",
+  "plans": {
+    "free": {
+      "pairs": ["all"],
+      "heads_up": false,
+      "chart": true,
+      "max_pairs": null
+    },
+    "pro": {
+      "pairs": ["all"],
+      "heads_up": true,
+      "chart": true,
+      "max_pairs": null
+    }
+  }
 }

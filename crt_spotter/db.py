@@ -14,8 +14,11 @@ CREATE TABLE IF NOT EXISTS setups (
     timeframe TEXT NOT NULL,
     direction TEXT NOT NULL,
     c1_open TEXT NOT NULL,
+    c1_close TEXT NOT NULL,
     c2_open TEXT NOT NULL,
     c2_close_time TEXT NOT NULL,
+    c3_open TEXT,
+    c3_close_time TEXT,
     crh REAL, crl REAL, eq REAL,
     sweep_extreme REAL, sweep_depth_pct REAL, c2_close REAL,
     sweep_time TEXT, inside_candles INTEGER,
@@ -27,6 +30,7 @@ CREATE TABLE IF NOT EXISTS setups (
 );
 CREATE TABLE IF NOT EXISTS alerts_outbox (
     dedup_key TEXT PRIMARY KEY,
+    chat_id TEXT,
     kind TEXT NOT NULL,
     message TEXT NOT NULL,
     chart_blob BLOB,
@@ -68,6 +72,33 @@ CREATE TABLE IF NOT EXISTS provider_circuits (
     last_failure_reason TEXT,
     last_failure_at TEXT
 );
+CREATE TABLE IF NOT EXISTS users (
+    telegram_chat_id TEXT PRIMARY KEY,
+    username TEXT,
+    first_name TEXT,
+    plan TEXT NOT NULL DEFAULT 'free',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_pairs (
+    telegram_chat_id TEXT NOT NULL,
+    pair TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (telegram_chat_id, pair)
+);
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    plan TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    provider_customer_id TEXT,
+    provider_subscription_id TEXT,
+    status TEXT NOT NULL,
+    current_period_end TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -93,14 +124,18 @@ class Database:
         self._ensure_setups_columns()
         cur = self.conn.execute(
             """INSERT OR IGNORE INTO setups
-               (setup_key, symbol, timeframe, direction, c1_open, c2_open,
-                c2_close_time, crh, crl, eq, sweep_extreme, sweep_depth_pct,
+               (setup_key, symbol, timeframe, direction, c1_open, c1_close,
+                c2_open, c2_close_time, c3_open, c3_close_time,
+                crh, crl, eq, sweep_extreme, sweep_depth_pct,
                 c2_close, sweep_time, inside_candles, tags, source,
                 source_symbol, taken, reason, status, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '', '', ?, ?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '', '', ?, ?)""",
             (s.setup_key, s.symbol, s.timeframe, s.direction,
-             s.c1_open.isoformat(), s.c2_open.isoformat(),
-             s.c2_close_time.isoformat(), s.crh, s.crl, s.eq,
+             s.c1_open.isoformat(), s.c1_close.isoformat(),
+             s.c2_open.isoformat(), s.c2_close_time.isoformat(),
+             s.c3_open.isoformat() if s.c3_open else None,
+             s.c3_close_time.isoformat() if s.c3_close_time else None,
+             s.crh, s.crl, s.eq,
              s.sweep_extreme, s.sweep_depth_pct, s.c2_close,
              s.sweep_time.isoformat() if s.sweep_time else None,
              s.inside_candles, json.dumps(s.tags), s.source,
@@ -115,6 +150,15 @@ class Database:
         if "status" not in cols:
             self.conn.execute(
                 "ALTER TABLE setups ADD COLUMN status TEXT DEFAULT 'live'")
+        if "c1_close" not in cols:
+            self.conn.execute(
+                "ALTER TABLE setups ADD COLUMN c1_close TEXT")
+        if "c3_open" not in cols:
+            self.conn.execute(
+                "ALTER TABLE setups ADD COLUMN c3_open TEXT")
+        if "c3_close_time" not in cols:
+            self.conn.execute(
+                "ALTER TABLE setups ADD COLUMN c3_close_time TEXT")
         self.conn.commit()
 
     def get_live_setups(self) -> list[sqlite3.Row]:
@@ -145,14 +189,16 @@ class Database:
 
     # -- alert outbox (persistent dedup across restarts) ----------------
     def enqueue_alert(self, dedup_key: str, kind: str, message: str,
-                      chart_blob: bytes | None = None) -> bool:
-        """Queue an alert exactly once. False = already queued/sent."""
+                      chart_blob: bytes | None = None,
+                      chat_id: str | None = None) -> bool:
+        """Queue an alert exactly once per chat_id. False = already queued."""
         self._ensure_outbox_columns()
+        full_key = f"{chat_id}:{dedup_key}" if chat_id else dedup_key
         cur = self.conn.execute(
             """INSERT OR IGNORE INTO alerts_outbox
-               (dedup_key, kind, message, chart_blob, status, created_at)
-               VALUES (?, ?, ?, ?, 'pending', ?)""",
-            (dedup_key, kind, message, chart_blob, _now()))
+               (dedup_key, chat_id, kind, message, chart_blob, status, created_at)
+               VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
+            (full_key, chat_id, kind, message, chart_blob, _now()))
         self.conn.commit()
         return cur.rowcount > 0
 
@@ -166,10 +212,19 @@ class Database:
             self.conn.execute("ALTER TABLE alerts_outbox ADD COLUMN photo_sent INTEGER NOT NULL DEFAULT 0")
         if "text_sent" not in cols:
             self.conn.execute("ALTER TABLE alerts_outbox ADD COLUMN text_sent INTEGER NOT NULL DEFAULT 0")
+        if "chat_id" not in cols:
+            self.conn.execute("ALTER TABLE alerts_outbox ADD COLUMN chat_id TEXT")
         self.conn.commit()
 
-    def pending_alerts(self) -> list[sqlite3.Row]:
+    def pending_alerts(self, chat_id: str | None = None) -> list[sqlite3.Row]:
+        """Return pending alerts, optionally filtered by chat_id."""
         self._ensure_outbox_columns()
+        if chat_id is not None:
+            return self.conn.execute(
+                "SELECT * FROM alerts_outbox WHERE status='pending' "
+                "AND chat_id = ? "
+                "ORDER BY created_at",
+                (chat_id,)).fetchall()
         return self.conn.execute(
             "SELECT * FROM alerts_outbox WHERE status='pending' "
             "ORDER BY created_at").fetchall()
@@ -406,3 +461,55 @@ class Database:
                failure_count=0""",
             (provider, now.isoformat()))
         self.conn.commit()
+
+    # -- Users -----------------------------------------------------------
+    def _ensure_user_columns(self):
+        """Create users / user_pairs tables if missing (idempotent)."""
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS users ("
+            "telegram_chat_id TEXT PRIMARY KEY,"
+            " username TEXT,"
+            " first_name TEXT,"
+            " plan TEXT NOT NULL DEFAULT 'free',"
+            " status TEXT NOT NULL DEFAULT 'active',"
+            " created_at TEXT NOT NULL,"
+            " last_seen_at TEXT NOT NULL)")
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS user_pairs ("
+            "telegram_chat_id TEXT NOT NULL,"
+            " pair TEXT NOT NULL,"
+            " enabled INTEGER NOT NULL DEFAULT 1,"
+            " PRIMARY KEY (telegram_chat_id, pair))")
+        self.conn.commit()
+
+    def _ensure_user_pairs_columns(self):
+        self._ensure_user_columns()
+
+    # -- Alert outbox with per-user dedup --------------------------------
+    def enqueue_alert(self, dedup_key: str, kind: str, message: str,
+                      chart_blob: bytes | None = None,
+                      chat_id: str | None = None) -> bool:
+        """Queue an alert exactly once per chat_id. False = already queued."""
+        self._ensure_outbox_columns()
+        full_key = f"{chat_id}:{dedup_key}" if chat_id else dedup_key
+        cur = self.conn.execute(
+            """INSERT OR IGNORE INTO alerts_outbox
+               (dedup_key, kind, message, chart_blob, status, created_at)
+               VALUES (?, ?, ?, ?, 'pending', ?)""",
+            (full_key, kind, message, chart_blob, _now()))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def pending_alerts(self, chat_id: str | None = None) -> list[sqlite3.Row]:
+        """Return pending alerts, optionally filtered by chat_id."""
+        self._ensure_outbox_columns()
+        if chat_id is not None:
+            prefix = f"{chat_id}:"
+            return self.conn.execute(
+                "SELECT * FROM alerts_outbox WHERE status='pending' "
+                "AND dedup_key LIKE ? "
+                "ORDER BY created_at",
+                (prefix + "%",)).fetchall()
+        return self.conn.execute(
+            "SELECT * FROM alerts_outbox WHERE status='pending' "
+            "ORDER BY created_at").fetchall()

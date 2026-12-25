@@ -164,6 +164,67 @@ daily cap, outage, bad key), the tool uses a provider chain:
   symbol is skipped and the existing stale-data alert logic applies.
   Other symbols and the outbox flush are unaffected.
 
+## Multi-user support
+
+The bot supports multiple Telegram users. Each user registers with
+`/start` and gets their own entitlements based on their plan.
+
+- **`provider_chain`** in `config.json` (default `["twelvedata", "yahoo"]`).
+- **`multi_user_enabled`** (default `true`) — enables multi-user mode.
+- **`default_plan`** (default `"free"`) — plan assigned to new users.
+- **`plans`** in `config.json` — defines entitlements per plan:
+
+```json
+"plans": {
+  "free": {"pairs": ["all"], "heads_up": false, "chart": true, "max_pairs": null},
+  "pro":  {"pairs": ["all"], "heads_up": true,  "chart": true, "max_pairs": null}
+}
+```
+
+- **`CRT_SPOTTER_OWNER_CHAT_ID`** env var — auto-registered on startup
+  with plan `owner` (all entitlements). The existing single-chat
+  `TELEGRAM_CHAT_ID` still works as a fallback.
+
+### User commands
+
+- `/start` — register and show settings
+- `/stop` — pause alerts (status → `stopped`)
+- `/start` again — reactivate
+- `/help` — CRT explanation and command list
+- `/pairs` — toggle which instruments you monitor (respects plan limits)
+- `/status` — show your plan, pairs, heads-up, charts, member since
+
+### Owner commands (owner chat only)
+
+- `/users` — count users by plan and status
+- `/grant <chat_id> <plan>` — manually upgrade a user (until billing exists)
+
+### Plans and entitlements
+
+All entitlement checks go through a single function
+`entitlements_for(user) -> dict`. No other code checks plan names
+directly. Entitlement keys: `pairs`, `heads_up`, `chart`, `max_pairs`.
+
+## SaaS-ready structure (no payments yet)
+
+`crt_spotter/billing.py` defines a `PaymentProvider` protocol with
+`create_checkout(user, plan)`, `handle_webhook(payload)`, and
+`cancel(user)`. A `NullProvider` is the default — it raises
+`NotImplementedError` everywhere, making the absence of billing
+explicit.
+
+To add payments later:
+
+1. Implement `PaymentProvider` (e.g. Paystack, Flutterwave, Stripe).
+2. Call `set_payment_provider(my_provider)` at startup.
+3. Wire webhook events to update `subscriptions` and `users.plan`.
+4. The `subscriptions` table is already in the schema but unused by
+   billing — it's the seam for future integration.
+
+**Important:** Twelve Data's free tier is personal/non-commercial.
+Charging users for CRT Spotter alerts requires a paid data plan
+(Twelve Data Grow ~$29/mo or similar).
+
 ## Setup
 
 Requires Python 3.10+ (uses `zoneinfo`). No pip installs.
@@ -262,7 +323,9 @@ between runs and alerts could repeat; free web services spin down.
    a Starter background worker with a 1 GB disk mounted at `/data`.
 3. When prompted, enter `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
    (and `TWELVEDATA_API_KEY` if you switch provider; leave blank to
-   stay on Yahoo). Secrets go in Render's dashboard, never in code.
+   stay on Yahoo). Also set `CRT_SPOTTER_OWNER_CHAT_ID` to your own
+   Telegram chat id for owner commands (`/users`, `/grant`). Secrets
+   go in Render's dashboard, never in code.
 4. Deploy. The worker runs `python3 -m crt_spotter loop
    --interval-seconds 900`, scanning every 15 minutes. The database
    lives at `/data/crt_spotter.db` on the persistent disk, so dedup

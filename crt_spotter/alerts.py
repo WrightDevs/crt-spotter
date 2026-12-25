@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
+import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 from .models import HeadsUp, Setup
 from .timeutil import fmt_both
@@ -158,69 +161,125 @@ class TelegramSender:
     """Sends via Telegram Bot API. Dry-run when token/chat not set.
 
     The bot token is read from the environment only and never logged.
+    Each send targets a specific chat_id (multi-user support).
     """
 
     def __init__(self, dry_run: bool = False):
         self.token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-        self.chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
-        self.dry_run = dry_run or not (self.token and self.chat_id)
+        self._legacy_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+        self.dry_run = dry_run or not bool(self.token)
+        # Per-chat retry-after timestamps for 429 handling.
+        self._retry_after: dict[str, float] = {}
 
     # -- text -----------------------------------------------------------
-    def send(self, message: str) -> bool:
-        """True if actually sent to Telegram, False if dry-run."""
+    def send(self, chat_id: str, message: str) -> bool:
+        """Send a text message to chat_id. True if sent, False if
+        dry-run or blocked/unreachable."""
         if self.dry_run:
-            print("[dry-run telegram]\n" + message + "\n")
+            print(f"[dry-run telegram -> {chat_id}]\n{message}\n")
             return False
+        now = time.time()
+        retry = self._retry_after.get(chat_id, 0)
+        if now < retry:
+            return False  # rate-limited for this chat
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
-        payload = json.dumps({"chat_id": self.chat_id,
-                              "text": message}).encode()
+        payload = json.dumps({"chat_id": chat_id, "text": message}).encode()
         req = urllib.request.Request(
             url, data=payload,
             headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = json.loads(resp.read())
-        if not body.get("ok"):
-            raise RuntimeError(f"Telegram API error: {body.get('description')}")
-        return True
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read())
+            if not body.get("ok"):
+                desc = body.get("description", "")
+                if "429" in str(desc) or "Too Many Requests" in desc:
+                    # Parse retry_after if present
+                    self._retry_after[chat_id] = now + 30
+                    return False
+                if "403" in str(desc) or "blocked" in desc.lower():
+                    return "blocked"  # type: ignore[return-value]
+                return False
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                self._retry_after[chat_id] = now + 30
+                return False
+            if e.code == 403:
+                return "blocked"
+            return False
+        except Exception:
+            return False
 
     # -- photo ----------------------------------------------------------
-    def send_photo(self, photo_bytes: bytes, caption: str) -> bool:
+    def send_photo(self, chat_id: str, photo_bytes: bytes,
+                   caption: str) -> bool:
         """Send a photo via sendPhoto (multipart/form-data, urllib only).
 
-        True if actually sent, False if dry-run.
+        True if sent, False if dry-run or blocked/unreachable,
+        "blocked" if the bot was blocked by the user.
         """
         if self.dry_run:
-            print("[dry-run telegram photo] "
+            print(f"[dry-run telegram photo -> {chat_id}] "
                   f"{len(photo_bytes)} bytes, caption: {caption[:60]}...")
+            return False
+        now = time.time()
+        retry = self._retry_after.get(chat_id, 0)
+        if now < retry:
             return False
         url = f"https://api.telegram.org/bot{self.token}/sendPhoto"
         body, content_type = _multipart_form_data(
-            {"chat_id": self.chat_id, "caption": caption},
+            {"chat_id": chat_id, "caption": caption},
             {"photo": ("chart.png", photo_bytes, "image/png")},
         )
         req = urllib.request.Request(
             url, data=body,
             headers={"Content-Type": content_type})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body_json = json.loads(resp.read())
-        if not body_json.get("ok"):
-            raise RuntimeError(
-                f"Telegram API error: {body_json.get('description')}")
-        return True
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body_json = json.loads(resp.read())
+            if not body_json.get("ok"):
+                desc = body_json.get("description", "")
+                if "429" in str(desc) or "Too Many Requests" in desc:
+                    self._retry_after[chat_id] = now + 30
+                    return False
+                if "403" in str(desc) or "blocked" in desc.lower():
+                    return "blocked"
+                return False
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                self._retry_after[chat_id] = now + 30
+                return False
+            if e.code == 403:
+                return "blocked"
+            return False
+        except Exception:
+            return False
 
 
 def flush_outbox(db, sender: TelegramSender) -> dict:
-    """Flush pending alerts: photo first (with caption), then full text.
+    """Flush pending per-user alerts: photo first, then full text.
 
-    Tracks photo_sent / text_sent separately so a partial failure never
-    resends the part that already went out. Dry-run consumes nothing.
-    Returns {"sent": n, "dry_run": n, "photo_sent": n, "text_sent": n}.
+    Rate-limited to ~25 messages/second globally. Handles 429
+    retry_after per chat and marks 403 (bot blocked) users as blocked.
+    One user's failure never blocks another.
+
+    Each outbox row is per (setup, user) with dedup key including
+    chat_id, so restarts never resend and new users never receive old
+    setups.
+
+    Returns {"sent": n, "dry_run": n, "photo_sent": n, "text_sent": n,
+             "blocked": n}.
     """
-    sent = dry = photo_sent = text_sent = 0
+    sent = dry = photo_sent = text_sent = blocked = 0
+    last_send_time = 0.0
+    min_interval = 1.0 / 25.0  # ~25 msg/sec
+
     for row in db.pending_alerts():
         key = row["dedup_key"]
         message = row["message"]
-        chart_blob = row["chart_blob"] if "chart_blob" in row.keys() else None
+        chart_blob = row["chart_blob"] if row["chart_blob"] is not None else None
+        chat_id = row["chat_id"]
         already_photo = bool(row["photo_sent"]) if "photo_sent" in row.keys() else False
         already_text = bool(row["text_sent"]) if "text_sent" in row.keys() else False
 
@@ -231,20 +290,38 @@ def flush_outbox(db, sender: TelegramSender) -> dict:
                     f.write(chart_blob)
                 print(f"[dry-run chart] wrote {path} "
                       f"({len(chart_blob)} bytes)")
-            print("[dry-run telegram]\n" + message + "\n")
+            print(f"[dry-run telegram -> {chat_id}]\n{message}\n")
             db.mark_dry_run(key)
             dry += 1
             continue
+
+        # --- Rate limit: ~25 msg/sec globally ---
+        now = time.time()
+        elapsed = now - last_send_time
+        if elapsed < min_interval:
+            time.sleep(min_interval - elapsed)
+        last_send_time = time.time()
 
         # --- Photo first ---
         photo_ok = True  # nothing to send if no chart
         if chart_blob is not None and not already_photo:
             try:
                 caption = caption_setup_from_row(row)
-                photo_ok = sender.send_photo(chart_blob, caption)
-                if photo_ok:
+                result = sender.send_photo(chat_id, chart_blob, caption)
+                if result == "blocked" and chat_id:
+                    db.mark_dry_run(key)
+                    db.conn.execute(
+                        "UPDATE users SET status='blocked' "
+                        "WHERE telegram_chat_id=?", (chat_id,))
+                    db.conn.commit()
+                    blocked += 1
+                    continue
+                if result is True:
                     db.mark_photo_sent(key)
                     photo_sent += 1
+                    photo_ok = True
+                else:
+                    photo_ok = False
             except Exception as e:  # noqa: BLE001
                 print(f"[chart photo send failed] {key}: {e}")
                 photo_ok = False
@@ -253,23 +330,34 @@ def flush_outbox(db, sender: TelegramSender) -> dict:
         text_ok = True
         if not already_text:
             try:
-                text_ok = sender.send(message)
-                if text_ok:
+                result = sender.send(chat_id, message)
+                if result == "blocked" and chat_id:
+                    db.mark_dry_run(key)
+                    db.conn.execute(
+                        "UPDATE users SET status='blocked' "
+                        "WHERE telegram_chat_id=?", (chat_id,))
+                    db.conn.commit()
+                    blocked += 1
+                    continue
+                if result is True:
                     db.mark_text_sent(key)
                     text_sent += 1
+                    text_ok = True
+                else:
+                    text_ok = False
             except Exception as e:  # noqa: BLE001
                 print(f"[text send failed] {key}: {e}")
                 text_ok = False
 
-        # --- Mark fully sent when both parts are done (or text done
-        #     and there was no chart) ---
+        # --- Mark fully sent when both parts are done ---
         chart_required = chart_blob is not None
         if (not chart_required or photo_ok) and text_ok:
             db.mark_sent(key)
             sent += 1
 
     return {"sent": sent, "dry_run": dry,
-            "photo_sent": photo_sent, "text_sent": text_sent}
+            "photo_sent": photo_sent, "text_sent": text_sent,
+            "blocked": blocked}
 
 
 def caption_setup_from_row(row: sqlite3.Row) -> str:

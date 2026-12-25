@@ -11,6 +11,7 @@ from .config import load_config, load_dotenv
 from .db import Database
 from .history import run_history, setups_to_csv, setups_to_markdown
 from .scanner import scan_once
+from .users import seed_owner
 
 
 def _parse_end(text: str | None) -> datetime:
@@ -59,6 +60,11 @@ def main(argv=None) -> int:
     load_dotenv(cfg.root)
     symbols = (args.symbols.split(",") if getattr(args, "symbols", None)
                else None)
+    # Seed owner from env (backwards compatible — no-op if not set)
+    if cfg.owner_chat_id:
+        db_tmp = Database(cfg.db_path)
+        seed_owner(db_tmp, cfg)
+        db_tmp.close()
 
     if args.command == "test-telegram":
         sender = TelegramSender()

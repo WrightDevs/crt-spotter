@@ -22,6 +22,10 @@ class Config:
     stale_minutes: int = 45
     lookback_days: int = 400
     chart_enabled: bool = True
+    # -- Multi-user / entitlement config ---------------------------------
+    multi_user_enabled: bool = True
+    default_plan: str = "free"
+    plans: dict = field(default_factory=dict)
     # -- Twelve Data credit management -----------------------------------
     max_api_credits_per_day: int = 750   # under the 800/day free cap
     api_pace_seconds: float = 8.0        # min seconds between API calls
@@ -38,6 +42,8 @@ class Config:
     database: str = "data/crt_spotter.db"
     csv_dir: str = "data/csv"
     root: Path = field(default_factory=lambda: Path("."))
+    owner_chat_id: str | None = None
+    bot_username: str | None = None
 
     def tick(self, symbol: str) -> float:
         if symbol in self.tick_size:
@@ -72,6 +78,7 @@ def load_config(path: str | Path | None = None) -> Config:
         path = Path(env) if env else Path(__file__).resolve().parent.parent / "config.json"
     path = Path(path)
     cfg = Config(root=path.resolve().parent)
+    data = {}
     if path.exists():
         data = json.loads(path.read_text())
         for key, value in data.items():
@@ -79,7 +86,7 @@ def load_config(path: str | Path | None = None) -> Config:
                 setattr(cfg, key, value)
     # Backwards compatibility: if only provider (string) is set but not
     # provider_chain, wrap it as a single-element chain.
-    if "provider_chain" not in (data if path.exists() else {}):
+    if "provider_chain" not in data:
         cfg.provider_chain = [cfg.provider]
     if os.environ.get("CRT_SPOTTER_PROVIDER"):
         cfg.provider = os.environ["CRT_SPOTTER_PROVIDER"]
@@ -90,6 +97,10 @@ def load_config(path: str | Path | None = None) -> Config:
         ]
     if os.environ.get("CRT_SPOTTER_DATABASE"):
         cfg.database = os.environ["CRT_SPOTTER_DATABASE"]
+    if os.environ.get("CRT_SPOTTER_OWNER_CHAT_ID"):
+        cfg.owner_chat_id = os.environ["CRT_SPOTTER_OWNER_CHAT_ID"]
+    if os.environ.get("CRT_SPOTTER_BOT_USERNAME"):
+        cfg.bot_username = os.environ["CRT_SPOTTER_BOT_USERNAME"]
     return cfg
 
 

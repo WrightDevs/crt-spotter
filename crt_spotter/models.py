@@ -103,3 +103,24 @@ class HeadsUp:
             f"headsup:{self.symbol}:{self.timeframe}:{self.direction}:"
             f"{self.c1_open.isoformat()}"
         )
+
+
+@dataclass
+class User:
+    """A Telegram chat/user entitled to receive CRT Spotter alerts."""
+    telegram_chat_id: str  # PK - the chat id as string
+    username: str | None = None
+    first_name: str | None = None
+    plan: str = "free"
+    status: str = "active"  # active | stopped | blocked
+    created_at: str = ""    # ISO timestamp
+    last_seen_at: str = ""  # ISO timestamp
+
+    def __post_init__(self):
+        if not self.created_at:
+            from datetime import datetime, timezone
+            self.created_at = datetime.now(timezone.utc).isoformat()
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == "active"
