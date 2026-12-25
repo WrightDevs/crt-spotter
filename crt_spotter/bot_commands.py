@@ -22,6 +22,7 @@ from .users import (
 
 COMMANDS = [
     {"command": "start", "description": "Start alerts"},
+    {"command": "recent", "description": "Live CRTs yet to play out"},
     {"command": "pairs", "description": "Choose instruments"},
     {"command": "status", "description": "Your plan and settings"},
     {"command": "help", "description": "How CRT Spotter works"},
@@ -52,10 +53,11 @@ UNKNOWN = "Didn't catch that. Use the menu below."
 
 def _menu_keyboard() -> dict:
     return {"inline_keyboard": [
-        [{"text": "Instruments", "callback_data": "menu:pairs"},
-         {"text": "Status", "callback_data": "menu:status"}],
-        [{"text": "How it works", "callback_data": "menu:help"},
-         {"text": "Pause alerts", "callback_data": "menu:stop"}],
+        [{"text": "Recent CRTs", "callback_data": "menu:recent"},
+         {"text": "Instruments", "callback_data": "menu:pairs"}],
+        [{"text": "Status", "callback_data": "menu:status"},
+         {"text": "How it works", "callback_data": "menu:help"}],
+        [{"text": "Pause alerts", "callback_data": "menu:stop"}],
     ]}
 
 
@@ -181,6 +183,73 @@ def _pairs_text(db, user, cfg) -> str:
     return f"<b>Instruments</b> — {len(pairs)} on\nTap to toggle."
 
 
+def _live_setups(db, user, cfg):
+    """Setups still to play out: status live, C3 not yet closed,
+    filtered to the user's instruments."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    pairs = set(effective_pairs_for_user(db, user, cfg))
+    rows = db.conn.execute(
+        "SELECT rowid, * FROM setups WHERE status='live' "
+        "AND (c3_close_time IS NULL OR c3_close_time > ?) "
+        "ORDER BY c2_close_time DESC LIMIT 20", (now,)).fetchall()
+    return [r for r in rows if r["symbol"] in pairs]
+
+
+def _send_recent(db, cfg, bot, chat_id, user) -> None:
+    rows = _live_setups(db, user, cfg)
+    if not rows:
+        bot.send_message(chat_id,
+            "<b>Recent CRTs</b>\nNone live right now. "
+            "New setups land here as C2 closes.", _menu_keyboard())
+        return
+    lines = [f"<b>Recent CRTs</b> — {len(rows)} live, yet to play out"]
+    buttons = []
+    for r in rows:
+        arrow = "▲" if r["direction"] == "bullish" else "▼"
+        from .alerts import _fmt
+        lines.append(
+            f"{arrow} <b>{r['symbol']}</b> {r['timeframe'].capitalize()} "
+            f"{r['direction']} · CRH {_fmt(r['symbol'], r['crh'])} · "
+            f"CRL {_fmt(r['symbol'], r['crl'])}")
+        buttons.append([{"text": f"Resend {r['symbol']} "
+                         f"{r['timeframe'].capitalize()}",
+                         "callback_data": f"resend:{r['rowid']}"}])
+    buttons.append([{"text": "Resend all", "callback_data": "resend:all"}])
+    bot.send_message(chat_id, "\n".join(lines),
+                     {"inline_keyboard": buttons})
+
+
+def _resend_setup(db, cfg, bot, chat_id, row) -> None:
+    from .alerts import _fmt
+    """Resend one setup with its chart image, as originally sent."""
+    out = db.conn.execute(
+        "SELECT message, chart_blob FROM alerts_outbox "
+        "WHERE dedup_key LIKE ? AND kind='setup' "
+        "ORDER BY chart_blob IS NULL, rowid DESC LIMIT 1",
+        (f"%setup:{row['setup_key']}",)).fetchone()
+    if out is not None:
+        if out["chart_blob"]:
+            import re
+            caption = re.sub(r"</?b>", "",
+                             "\n".join(out["message"].split("\n")[:2]))
+            bot.send_photo(chat_id, out["chart_blob"], caption)
+        bot.send_message(chat_id, out["message"])
+        return
+    arrow = "▲" if row["direction"] == "bullish" else "▼"
+    bot.send_message(chat_id, "\n".join([
+        f"{arrow} <b>{row['symbol']} · {row['timeframe'].capitalize()} · "
+        f"{row['direction'].capitalize()} CRT</b>",
+        f"CRH <b>{_fmt(row['symbol'], row['crh'])}</b> · "
+        f"EQ <b>{_fmt(row['symbol'], row['eq'])}</b> · "
+        f"CRL <b>{_fmt(row['symbol'], row['crl'])}</b>",
+        f"Sweep {_fmt(row['symbol'], row['sweep_extreme'])} "
+        f"({row['sweep_depth_pct']:.1f}% of range) → "
+        f"C2 closed {_fmt(row['symbol'], row['c2_close'])}",
+        "<i>Spotter only — your analysis, your entry.</i>",
+    ]))
+
+
 def handle_update(update: dict, db: Database, cfg: Config,
                   bot: TelegramBot) -> None:
     """Process one update. Never raises on malformed input."""
@@ -225,7 +294,22 @@ def _handle_callback(cb: dict, db, cfg, bot) -> None:
                              _pairs_keyboard(db, user, cfg))
         return
     bot.answer_callback_query(cb["id"])
-    if data == "menu:pairs":
+    if data == "menu:recent":
+        _send_recent(db, cfg, bot, chat_id, user)
+    elif data.startswith("resend:"):
+        target = data[7:]
+        rows = _live_setups(db, user, cfg)
+        if target == "all":
+            for r in rows:
+                _resend_setup(db, cfg, bot, chat_id, r)
+        else:
+            match = [r for r in rows if str(r["rowid"]) == target]
+            if match:
+                _resend_setup(db, cfg, bot, chat_id, match[0])
+            else:
+                bot.send_message(chat_id,
+                    "That setup is no longer live.", _menu_keyboard())
+    elif data == "menu:pairs":
         bot.send_message(chat_id, _pairs_text(db, user, cfg),
                          _pairs_keyboard(db, user, cfg))
     elif data == "menu:status":
@@ -279,6 +363,14 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
 
     if command == "/help":
         bot.send_message(chat_id, HELP, _menu_keyboard())
+        return
+
+    if command == "/recent":
+        user = get_user(db, chat_id)
+        if not user:
+            bot.send_message(chat_id, NOT_REGISTERED)
+        else:
+            _send_recent(db, cfg, bot, chat_id, user)
         return
 
     if command in ("/status", "/pairs"):
