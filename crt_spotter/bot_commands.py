@@ -401,6 +401,28 @@ def _handle_message(update: dict, db, cfg, bot) -> None:
         bot.send_message(chat_id, "\n".join(lines))
         return
 
+    if command == "/stats" and is_owner:
+        from .dashboard import collect_metrics
+        m = collect_metrics(cfg.db_path)
+        u, st, a, pl = m["users"], m["setups"], m["alerts"], m["platform"]
+        plans = " · ".join(f"{k} {v}" for k, v in sorted(u["by_plan"].items()))
+        top = ", ".join(f"{k} {v}" for k, v in
+                        list(st["by_symbol"].items())[:5])
+        bot.send_message(chat_id, "\n".join([
+            "<b>CRT Spotter stats</b>",
+            f"Users: <b>{u['total']}</b> ({u['active']} active, "
+            f"{u['stopped']} stopped, {u['blocked']} blocked)",
+            f"Plans: {plans}",
+            f"New: {u['new_24h']} today · {u['new_7d']} this week · "
+            f"{u['new_30d']} this month",
+            f"Live CRTs: <b>{st['live']}</b> · spotted all-time {st['total']} "
+            f"({st['last_7d']} this week, {st['invalidated']} invalidated)",
+            f"Top instruments: {top}",
+            f"Alerts sent: {a['sent']} ({a['sent_24h']} in 24h)",
+            f"API credits today: {pl['api_credits_today']}",
+        ]))
+        return
+
     if command == "/announce" and is_owner:
         msg = text[len(parts[0]):].strip()
         if not msg:
