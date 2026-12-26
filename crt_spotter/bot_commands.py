@@ -33,7 +33,7 @@ COMMANDS = [
 WELCOME = (
     "<b>CRT Spotter</b>\n"
     "Weekly &amp; Daily Candle Range Theory alerts, in plain English.\n\n"
-    "You're in. All 12 instruments are on.\n"
+    "You're in. All 13 instruments are on.\n"
     "<i>Spotter only — your analysis, your entry.</i>"
 )
 WELCOME_BACK = "<b>CRT Spotter</b>\nAlerts resumed. You're all set."
@@ -159,7 +159,7 @@ class TelegramBot:
                 "Weekly & Daily CRT alerts on Telegram. Spotter only."})
             self._call("setMyDescription", {
                 "description":
-                "CRT Spotter watches 12 instruments for Weekly and Daily "
+                "CRT Spotter watches 13 instruments for Weekly and Daily "
                 "Candle Range Theory setups and alerts you in plain "
                 "English when C2 sweeps the range and closes back "
                 "inside.\n\nSpotter only — your analysis, your entry."})

@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from ..models import Bar
 from .base import FetchResult, Provider, ProviderError
 
-SYMBOL_MAP = {"XAUUSD": "GC=F", "XAGUSD": "SI=F"}
+SYMBOL_MAP = {"XAUUSD": "GC=F", "XAGUSD": "SI=F", "BTCUSD": "BTC-USD"}
 
 
 def yahoo_symbol(symbol: str) -> str:

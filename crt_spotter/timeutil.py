@@ -69,6 +69,8 @@ def market_open(t: datetime, symbol: str | None = None) -> bool:
     on 24/31 Dec. Metals (XAUUSD, XAGUSD) close early on 24 Dec at
     13:45 NY.
     """
+    if symbol == "BTCUSD":
+        return True  # crypto trades 24/7
     local = t.astimezone(NY)
     md = (local.month, local.day)
 

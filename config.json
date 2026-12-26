@@ -11,7 +11,8 @@
     "GBPJPY",
     "EURGBP",
     "XAUUSD",
-    "XAGUSD"
+    "XAGUSD",
+    "BTCUSD"
   ],
   "provider": "yahoo",
   "provider_chain": [
@@ -41,7 +42,8 @@
     "GBPJPY": 0.001,
     "EURGBP": 1e-05,
     "XAUUSD": 0.01,
-    "XAGUSD": 0.001
+    "XAGUSD": 0.001,
+    "BTCUSD": 0.01
   },
   "assumed_spread": {
     "EURUSD": 0.0001,
@@ -55,7 +57,8 @@
     "GBPJPY": 0.03,
     "EURGBP": 0.0002,
     "XAUUSD": 0.35,
-    "XAGUSD": 0.03
+    "XAGUSD": 0.03,
+    "BTCUSD": 25.0
   },
   "database": "data/crt_spotter.db",
   "csv_dir": "data/csv",
