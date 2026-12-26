@@ -194,7 +194,17 @@ def _live_setups(db, user, cfg):
         "SELECT rowid, * FROM setups WHERE status='live' "
         "AND (c3_close_time IS NULL OR c3_close_time > ?) "
         "ORDER BY c2_close_time DESC LIMIT 20", (now,)).fetchall()
-    return [r for r in rows if r["symbol"] in pairs]
+    seen, out = set(), []
+    for r in rows:
+        if r["symbol"] not in pairs:
+            continue
+        key = (r["symbol"], r["timeframe"], r["direction"],
+               round(r["crh"], 5), round(r["crl"], 5))
+        if key in seen:  # duplicate live rows from replays
+            continue
+        seen.add(key)
+        out.append(r)
+    return out
 
 
 def _send_recent(db, cfg, bot, chat_id, user) -> None:
