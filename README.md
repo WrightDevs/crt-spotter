@@ -350,3 +350,5 @@ same env vars, then stopping the old worker — do not run both against
 different disks, or users/alerts state will split. Existing users on
 the old disk will need to /start again unless the DB file is copied
 across.
+
+<!-- redeploy trigger 2026-12-28 -->
